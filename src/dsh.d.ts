@@ -17,12 +17,12 @@
 
 /**
  * One session header, as `dsh-session` publishes it: the durable identity of a
- * session. Only the fields this plugin reads are declared.
+ * session. Only the fields this plugin reads, plus the ones the lineage rules
+ * below turn on, are declared.
  */
 interface DshSessionHeader {
   readonly id: string
   readonly cwd?: string
-  readonly createdAt?: number
   /** Direct creator of a subagent Session; a fork may also carry one. */
   readonly parentSession?: string
   /** Whether this Session holds a fork-inherited prefix. */
@@ -34,9 +34,6 @@ interface DshSessionHeader {
    * — because an ordinary fork keeps its source id in `parentSession`.
    */
   readonly origin?: 'subagent'
-  /** Parent depth + 1 for a subagent child; absent (zero) for a top-level session. */
-  readonly delegationDepth?: number
-  readonly version?: number
 }
 
 /** The live Session object a store entry holds. */
@@ -49,7 +46,6 @@ interface DshSession {
 interface DshSessionEntry {
   readonly id: string
   readonly session: DshSession
-  readonly announcement?: string
 }
 
 /** `@deepseek-ai/dsh-session`'s store service. */
@@ -82,7 +78,6 @@ interface DshAgent {
 interface DshAgentsService {
   readonly store?: Map<string, DshAgentEntry>
   get(id: string): DshAgent | undefined
-  list(): DshAgent[]
   detachEntered(entry: DshAgentEntry): void
 }
 
@@ -131,7 +126,6 @@ interface DshSubagentDescendant {
   readonly id: string
   /** Catalog that holds this child; absent only for a malformed row. */
   readonly parentId?: string
-  readonly depth?: number
 }
 
 /**
@@ -182,7 +176,6 @@ interface DshTerminalsService {
  * in-memory row and its `per-record` document go together.
  */
 interface DshProjectionCacheTable {
-  get(key: string): unknown
   delete(key: string): Promise<boolean>
 }
 

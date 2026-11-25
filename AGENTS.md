@@ -19,8 +19,9 @@ the deletion itself.
 
 | Path | What it is |
 |---|---|
-| [`src/index.ts`](src/index.ts) | Host half: the purge route, the `purge_session` tool, and the `sweep_orphaned_checkpoints` maintenance tool. |
-| [`src/client.ts`](src/client.ts) | Browser half: the Session context-menu action, the confirmation dialog, and the nine dictionaries. |
+| [`src/index.ts`](src/index.ts) | Host half entry point: the `apply`/`inject` object the Loader unwraps, and the re-exports of the public API. |
+| [`src/host/`](src/host) | The Host half, split by concern: `paths.ts` (the on-disk contract), `services.ts` (the Cordis service lookups), `lineage.ts` (the descendant walk), `purge.ts` (the deletion and the orphan sweep), `routes.ts` (the two exact `/api` routes), `tools.ts` (the two agent tools). |
+| [`src/client.ts`](src/client.ts) | Browser half: the Session context-menu action, the confirmation dialog, and the nine dictionaries. One file by necessity — see "TypeScript is the source". |
 | [`src/dsh.d.ts`](src/dsh.d.ts) | Ambient types for the Harness services and the browser module table, because `@deepseek-ai/*` cannot be imported (see below). |
 | `dist/*.js` | The compiled artifacts a profile loads. **Committed on purpose** and never edited by hand. |
 | [`locale/*.json`](locale) | Plugin Manager metadata (`meta.title`, `meta.description`) for all nine languages. |
@@ -65,7 +66,14 @@ load-bearing:
 | Source | Output | Shape |
 |---|---|---|
 | `src/index.ts` | `dist/index.js` | ESM for Node, with the object default export |
+| `src/host/*.ts` | `dist/host/*.js` | ESM for Node, imported by `dist/index.js` through relative specifiers |
 | `src/client.ts` | `dist/client.js` | a **classic script**, with no `import`/`export` |
+
+The Host half is split across `src/host/` for maintainability, and that split is
+invisible to the host: `dist/index.js` is still the one entry point the Loader
+resolves, and its relative imports (`./host/purge.js`) are ordinary ESM. The
+client half cannot be split at all — it is concatenated into one classic script,
+so anything it needs lives in that one file.
 
 `tsconfig.json` sets `rootDir: src`, `outDir: dist`, `module: ESNext` and
 `moduleDetection: auto`. That last option is what makes the client half safe:
@@ -363,8 +371,8 @@ one running the same nine steps, and the root runs them last:
    reach the waterfall, but an already-archived id short-circuits it before
    dispatching, and the waterfall is what removes the session's scheduled tasks;
 3. close the agent's terminals, while the agent entry is still resolvable;
-4. flush, then detach the live entry;
-5. detach the live agent-registry entry;
+4. detach the live agent-registry entry;
+5. flush, then detach the live entry;
 6. drop the projection-cache row through its domain;
 7. remove the log directories (repeating the sweep, because step 4's drain can
    re-create one);
@@ -420,9 +428,9 @@ confirmed against `dsh-session-projection-cache`'s `defineDomain({ name:
 The log path is derived exactly as the shipped JSONL backend derives it
 (`dsh-session-persistence-jsonl/src/format.ts`): `projectKey(cwd)` for the
 project directory and `encodeSegment(id)` for the session directory. **Both
-functions are duplicated in `src/index.ts` on purpose** — the backend's package
-cannot be imported. If the backend's encoding ever changes, this copy must
-change with it.
+functions are duplicated in `src/host/paths.ts` on purpose** — the backend's
+package cannot be imported. If the backend's encoding ever changes, this copy
+must change with it.
 
 ### Find the directories by scanning, not by trusting the header
 

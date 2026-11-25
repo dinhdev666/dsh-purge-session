@@ -214,19 +214,35 @@ window.__ModuleLoader__.load({
             });
         }
         /**
+         * POST one exact route with the session identity as its only argument.
+         *
+         * Both routes answer JSON. A body that is not JSON at all — a proxy error
+         * page, an empty 500 — is reported as the status text instead of throwing,
+         * so the dialog always has something to show.
+         *
+         * @param route - browser-relative route below `/api`.
+         * @param sessionId - Session identity the request is about.
+         * @returns the response and its decoded body, or `undefined` when it was not JSON.
+         */
+        async function postRoute(route, sessionId) {
+            const url = new URL(`${route}?${new URLSearchParams({ sessionId }).toString()}`, document.baseURI);
+            const response = await fetch(url.href, { method: 'POST' });
+            const answer = await response.json().catch(() => undefined);
+            return { response, answer };
+        }
+        /**
          * Ask the Host to delete one session.
          *
          * @param sessionId - Session identity to remove.
          * @returns the Host's JSON answer.
          */
         async function purgeSession(sessionId) {
-            const url = new URL(`${PURGE_ROUTE}?${new URLSearchParams({ sessionId }).toString()}`, document.baseURI);
-            const response = await fetch(url.href, { method: 'POST' });
-            const answer = await response.json().catch(() => ({ ok: false, error: `HTTP ${response.status}` }));
-            if (!response.ok && answer.ok !== false) {
+            const { response, answer } = await postRoute(PURGE_ROUTE, sessionId);
+            const parsed = (answer ?? { ok: false, error: `HTTP ${response.status}` });
+            if (!response.ok && parsed.ok !== false) {
                 return { ok: false, error: `HTTP ${response.status}` };
             }
-            return answer;
+            return parsed;
         }
         /**
          * Ask the Host what a purge would take with it.
@@ -240,13 +256,20 @@ window.__ModuleLoader__.load({
          * @returns the descendant count, or `undefined` when it cannot be read.
          */
         async function previewSession(sessionId) {
-            const url = new URL(`${PREVIEW_ROUTE}?${new URLSearchParams({ sessionId }).toString()}`, document.baseURI);
-            const response = await fetch(url.href, { method: 'POST' });
-            const answer = await response.json().catch(() => undefined);
-            if (!response.ok || answer?.ok !== true || typeof answer.total !== 'number')
+            const { response, answer } = await postRoute(PREVIEW_ROUTE, sessionId);
+            const parsed = answer;
+            if (!response.ok || parsed?.ok !== true || typeof parsed.total !== 'number')
                 return undefined;
-            return answer.total;
+            return parsed.total;
         }
+        /**
+         * Keep a click inside the dialog from reaching the page behind it.
+         *
+         * The dialog is rendered into the frame-wide overlay layer, not into the
+         * menu that raised it, so a click that bubbles past the backdrop would land
+         * on whatever the overlay sits above.
+         */
+        const stopPropagation = (event) => { event.stopPropagation(); };
         /**
          * The confirmation dialog. Own markup, styled with the host theme tokens
          * only, so it follows the application's light and dark themes.
@@ -350,7 +373,7 @@ window.__ModuleLoader__.load({
                 // Clicking the backdrop does NOT dismiss the dialog: the action is
                 // irreversible, so an accidental click outside must not read as a
                 // decision. The Cancel button and Escape both close it.
-                onClick: (event) => { event.stopPropagation(); },
+                onClick: stopPropagation,
             }, h('div', { className: 'dsh-purge-session__mask', 'aria-hidden': 'true' }), h('div', {
                 ref: dialogRef,
                 className: 'dsh-purge-session__dialog',
@@ -358,7 +381,7 @@ window.__ModuleLoader__.load({
                 'aria-modal': 'true',
                 'aria-labelledby': 'dsh-purge-session-title',
                 'aria-describedby': 'dsh-purge-session-description',
-                onClick: (event) => { event.stopPropagation(); },
+                onClick: stopPropagation,
             }, h('div', { className: 'dsh-purge-session__header' }, h('h2', { className: 'dsh-purge-session__title', id: 'dsh-purge-session-title' }, t('confirm.title')), h('button', {
                 type: 'button',
                 className: 'dsh-purge-session__close',

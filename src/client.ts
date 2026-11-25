@@ -289,19 +289,36 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * POST one exact route with the session identity as its only argument.
+     *
+     * Both routes answer JSON. A body that is not JSON at all — a proxy error
+     * page, an empty 500 — is reported as the status text instead of throwing,
+     * so the dialog always has something to show.
+     *
+     * @param route - browser-relative route below `/api`.
+     * @param sessionId - Session identity the request is about.
+     * @returns the response and its decoded body, or `undefined` when it was not JSON.
+     */
+    async function postRoute(route: string, sessionId: string): Promise<{ response: Response; answer: unknown }> {
+      const url = new URL(`${route}?${new URLSearchParams({ sessionId }).toString()}`, document.baseURI)
+      const response = await fetch(url.href, { method: 'POST' })
+      const answer = await response.json().catch(() => undefined)
+      return { response, answer }
+    }
+
+    /**
      * Ask the Host to delete one session.
      *
      * @param sessionId - Session identity to remove.
      * @returns the Host's JSON answer.
      */
     async function purgeSession(sessionId: string): Promise<PurgeAnswer> {
-      const url = new URL(`${PURGE_ROUTE}?${new URLSearchParams({ sessionId }).toString()}`, document.baseURI)
-      const response = await fetch(url.href, { method: 'POST' })
-      const answer = await response.json().catch(() => ({ ok: false, error: `HTTP ${response.status}` })) as PurgeAnswer
-      if (!response.ok && answer.ok !== false) {
+      const { response, answer } = await postRoute(PURGE_ROUTE, sessionId)
+      const parsed = (answer ?? { ok: false, error: `HTTP ${response.status}` }) as PurgeAnswer
+      if (!response.ok && parsed.ok !== false) {
         return { ok: false, error: `HTTP ${response.status}` }
       }
-      return answer
+      return parsed
     }
 
     /**
@@ -316,12 +333,20 @@ window.__ModuleLoader__.load({
      * @returns the descendant count, or `undefined` when it cannot be read.
      */
     async function previewSession(sessionId: string): Promise<number | undefined> {
-      const url = new URL(`${PREVIEW_ROUTE}?${new URLSearchParams({ sessionId }).toString()}`, document.baseURI)
-      const response = await fetch(url.href, { method: 'POST' })
-      const answer = await response.json().catch(() => undefined) as PreviewAnswer | undefined
-      if (!response.ok || answer?.ok !== true || typeof answer.total !== 'number') return undefined
-      return answer.total
+      const { response, answer } = await postRoute(PREVIEW_ROUTE, sessionId)
+      const parsed = answer as PreviewAnswer | undefined
+      if (!response.ok || parsed?.ok !== true || typeof parsed.total !== 'number') return undefined
+      return parsed.total
     }
+
+    /**
+     * Keep a click inside the dialog from reaching the page behind it.
+     *
+     * The dialog is rendered into the frame-wide overlay layer, not into the
+     * menu that raised it, so a click that bubbles past the backdrop would land
+     * on whatever the overlay sits above.
+     */
+    const stopPropagation = (event: { stopPropagation(): void }): void => { event.stopPropagation() }
 
     /** The props one rendered confirmation dialog receives. */
     interface ConfirmDialogProps {
@@ -433,7 +458,7 @@ window.__ModuleLoader__.load({
           // Clicking the backdrop does NOT dismiss the dialog: the action is
           // irreversible, so an accidental click outside must not read as a
           // decision. The Cancel button and Escape both close it.
-          onClick: (event: { stopPropagation(): void }) => { event.stopPropagation() },
+          onClick: stopPropagation,
         },
         h('div', { className: 'dsh-purge-session__mask', 'aria-hidden': 'true' }),
         h(
@@ -445,7 +470,7 @@ window.__ModuleLoader__.load({
             'aria-modal': 'true',
             'aria-labelledby': 'dsh-purge-session-title',
             'aria-describedby': 'dsh-purge-session-description',
-            onClick: (event: { stopPropagation(): void }) => { event.stopPropagation() },
+            onClick: stopPropagation,
           },
           h(
             'div',

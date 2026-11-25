@@ -81,6 +81,7 @@ These spellings are equivalent and were all verified against this repository:
 | `https://github.com/dinhdev666/dsh-purge-session.git` | Same, with the suffix Git prints |
 | `git+https://github.com/dinhdev666/dsh-purge-session.git` | The explicit git-over-HTTPS form |
 | `github:dinhdev666/dsh-purge-session` | The DSH shorthand; also what the Plugin Manager field takes |
+| `dinhdev666/dsh-purge-session` | The bare GitHub shorthand pnpm also resolves |
 | `git+ssh://git@github.com/dinhdev666/dsh-purge-session.git` | Use this for a private fork, or when your machine is already authenticated over SSH |
 
 Do **not** write the scp-style address `git@github.com:dinhdev666/dsh-purge-session.git`
@@ -177,7 +178,8 @@ The full reasoning, including the traps that shaped it, is in
 ## Project layout
 
 ```
-src/index.ts       Host half: purge route, purge_session, sweep_orphaned_checkpoints
+src/index.ts       Host half entry point: the apply/inject object and the public API
+src/host/          Host half by concern: paths, services, lineage, purge, routes, tools
 src/client.ts      Browser half: Session menu action, confirmation dialog, 9 dictionaries
 src/dsh.d.ts       Ambient types for the Harness services and the browser module table
 dist/              Compiled artifacts a profile loads (committed on purpose)

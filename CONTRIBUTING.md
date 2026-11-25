@@ -43,8 +43,9 @@ Requirements:
 
 | Path | What it is |
 |---|---|
-| [`src/index.ts`](src/index.ts) | Host half: the purge route, `purge_session`, and `sweep_orphaned_checkpoints`. |
-| [`src/client.ts`](src/client.ts) | Browser half: the Session context-menu action, the confirmation dialog, and the nine dictionaries. |
+| [`src/index.ts`](src/index.ts) | Host half entry point: the `apply`/`inject` object and the public API re-exports. |
+| [`src/host/`](src/host) | Host half by concern: `paths.ts` (on-disk contract), `services.ts` (Cordis lookups), `lineage.ts` (descendant walk), `purge.ts` (the deletion and the orphan sweep), `routes.ts` (the `/api` routes), `tools.ts` (the agent tools). |
+| [`src/client.ts`](src/client.ts) | Browser half: the Session context-menu action, the confirmation dialog, and the nine dictionaries. One file by necessity — the host concatenates it into a single classic script. |
 | [`src/dsh.d.ts`](src/dsh.d.ts) | Ambient types for the Harness services both halves touch. |
 | `dist/` | **Generated.** The shipped artifacts. Never edit these by hand. |
 | [`locale/`](locale) | Plugin Manager metadata (`meta.title`, `meta.description`), one file per language. |
@@ -166,7 +167,7 @@ The scope names the part of the plugin that changed. Use one of:
 
 | Scope | Area |
 |---|---|
-| `host` | `src/index.ts` — the purge route and the tools. |
+| `host` | `src/index.ts` and `src/host/` — the purge route, the tools, and the deletion itself. |
 | `client` | `src/client.ts` — the menu action and the confirmation dialog. |
 | `i18n` | `src/client.ts` dictionaries and `locale/*.json`. |
 | `build` | `tsconfig.json`, `package.json` scripts, `dist/` layout. |
