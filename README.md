@@ -1,0 +1,195 @@
+# DSH Purge Session
+
+Permanently delete one session in **DeepSeek Harness** — the durable log, the
+workspace accounting, the live in-memory entries, the archive/pin sets and the
+projection cache. One sidebar action and two agent tools, written in TypeScript,
+shipped in nine UI languages under the MIT licence.
+
+| | |
+|---|---|
+| **Package** | `@dinhdev666/dsh-purge-session` |
+| **Version** | 1.0.0 |
+| **Repository** | <https://github.com/dinhdev666/dsh-purge-session> |
+| **DeepSeek Harness** | 0.2.x (`0.2.2-rc.5` verified) |
+| **Author** | Phạm Văn Định |
+| **Licence** | [MIT](LICENSE) © 2026 Phạm Văn Định |
+
+## Why this exists
+
+DeepSeek Harness ships **Archive** for a session — a reversible hide that keeps
+the log on disk — but no permanent delete. The log, the workspace accounting and
+the derived projection cache stay behind, and a session the Host still holds in
+memory can reappear after a page reload. This plugin implements the deletion
+that Archive does not.
+
+## What it deletes
+
+A purge is all-or-nothing in intent: every durable and in-memory trace goes.
+
+| Trace | Where it lives |
+|---|---|
+| Durable log | `<home>/sessions/<projectKey>/<id>/` |
+| Workspace accounting | the workspace's `sessionIds` slot |
+| Archived / pinned sets | `workspaceRegistry` global sets |
+| Live Session store entry | in-process, so a reload cannot resurrect the row |
+| Live agent registry entry | in-process, keyed by session id |
+| Projection checkpoint | `<home>/storages/session_projcache/sessions/<id>.json` |
+| Running work | the turn, its subagents, its background jobs, its schedules |
+| Open terminals | every PTY the session's agent owns |
+
+Every attached window then drops the row through the Host's own
+`api-session/removed` event — the same notification the Harness emits for its
+own removals. Deleting a session that is already gone is **not** an error: the
+action still succeeds and still clears the row.
+
+## What it does not do
+
+- It does not delete files in the session's working directory.
+- It does not delete the workspace itself.
+- It does not delete the session's attachments — they are content-addressed
+  objects shared with other sessions.
+- It does not delete subagent or forked child sessions. Those are sessions of
+  their own; delete each one explicitly.
+
+## Install
+
+### From GitHub (recommended)
+
+```sh
+dsh plugin --profile desktop add https://github.com/dinhdev666/dsh-purge-session
+```
+
+or, in the Plugin Manager, install the bundle from:
+
+```
+github:dinhdev666/dsh-purge-session
+```
+
+The repository is public, so the HTTPS form needs no credentials and no SSH key.
+These spellings are equivalent and were all verified against this repository:
+
+| Spec | Notes |
+|---|---|
+| `https://github.com/dinhdev666/dsh-purge-session` | Shortest; no `.git` suffix needed |
+| `https://github.com/dinhdev666/dsh-purge-session.git` | Same, with the suffix Git prints |
+| `git+https://github.com/dinhdev666/dsh-purge-session.git` | The explicit git-over-HTTPS form |
+| `github:dinhdev666/dsh-purge-session` | The DSH shorthand; also what the Plugin Manager field takes |
+| `git+ssh://git@github.com/dinhdev666/dsh-purge-session.git` | Use this for a private fork, or when your machine is already authenticated over SSH |
+
+Do **not** write the scp-style address `git@github.com:dinhdev666/dsh-purge-session.git`
+— that is valid for `git clone`, but pnpm rejects it as an unsupported protocol
+(`ERR_PNPM_UNSUPPORTED_PROTOCOL`). Use the `git+ssh://` form instead.
+
+Nothing is built at install time. The repository ships its compiled `dist/` and
+the package declares **no** lifecycle script, so pnpm never asks you to approve
+build scripts for it.
+
+### From a local checkout
+
+```sh
+git clone https://github.com/dinhdev666/dsh-purge-session.git
+dsh plugin --profile desktop add /absolute/path/to/dsh-purge-session
+```
+
+After changing `src/`, run `pnpm install && pnpm run build`, then reload the
+plugin row in the Plugin Manager.
+
+### After installing
+
+Reload the page (Ctrl/Cmd-R). The Host half is live as soon as the row is
+enabled; the sidebar action and its dialog come from the browser bundle, which a
+page load picks up.
+
+## Use
+
+### Sidebar
+
+Right-click a session in the left sidebar and choose **Delete session** (in
+Vietnamese: **Xóa phiên**). A confirmation dialog names the session and warns
+that the action is permanent. Confirm to delete; Cancel or Escape to back out. A
+click on the backdrop does *not* dismiss the dialog, because the action cannot be
+undone.
+
+A session with running work is stopped first, and its pending writes are drained
+*before* the log is unlinked, so a late flush cannot re-create what the purge
+just removed.
+
+### Agent tools
+
+| Tool | What it does |
+|---|---|
+| `purge_session` | Deletes one session by id. The same operation as the sidebar action. |
+| `sweep_orphaned_checkpoints` | Reports — and with `dryRun: false`, removes — projection checkpoints whose session no longer exists. This repairs residue left by an earlier incomplete purge. |
+
+`sweep_orphaned_checkpoints` inspects before it removes: `dryRun` defaults to
+`true`, a checkpoint whose session is still live is kept, a checkpoint newer than
+24 hours is kept, and only an id with no log directory in any project is
+removed. A checkpoint holds a copy of the folded conversation, so an orphan is
+worth cleaning — but only deliberately.
+
+## Languages
+
+The plugin follows the Harness's active locale and ships **all nine** languages
+this installation supports: the Harness's own eight — `zh`, `en`, `ja`, `es`,
+`fr`, `de`, `ru`, `pt` — plus `vi`, supplied by the community Vietnamese pack.
+
+The Plugin Manager title is the plugin's own name, **DSH Purge Session**, in
+every language; only the description and the session-operation strings are
+localized. That wording follows the Harness's own terms, verified against the
+shipped `@deepseek-ai/dsh-client-ui-workspace` dictionary — a session is 会话 /
+session / セッション / sesión / session / Sitzung / сеанс / sessão / **phiên**,
+and archiving it is 归档会话 / Archive session / … / Lưu trữ phiên. Vietnamese
+never says “phiên chat”.
+
+## How it works, in one paragraph
+
+The Harness writes to disk *after* a session leaves its store: the JSONL
+persistence backend drains buffered events on the `session/disposed` edge
+(re-creating the log directory the purge just deleted) and the projection cache
+writes a durable checkpoint on the same edge (re-creating a copy of the
+conversation). So the purge stops the session's work, closes its terminals,
+flushes it, detaches it from the Session store and the agent registry, drops the
+cached checkpoint through the storage domain that owns it, removes the log, gives
+the dispose-time drain one bounded settle and sweeps again — and only then
+detaches the workspace accounting, so a failed removal cannot leave a
+half-deleted session stranded under “Ungrouped”.
+
+The full reasoning, including the traps that shaped it, is in
+[AGENTS.md](AGENTS.md).
+
+## Project layout
+
+```
+src/index.ts       Host half: purge route, purge_session, sweep_orphaned_checkpoints
+src/client.ts      Browser half: Session menu action, confirmation dialog, 9 dictionaries
+src/dsh.d.ts       Ambient types for the Harness services and the browser module table
+dist/              Compiled artifacts a profile loads (committed on purpose)
+locale/*.json      Plugin Manager metadata, one file per language
+cordis.patch.yml   The Loader patch that composes the bundle into a profile
+tools/             Development helpers (ASAR reader, SVG rasterizer, wording table)
+```
+
+## Requirements
+
+- DeepSeek Harness 0.2.x. The plugin reads everything through the Cordis context
+  (`ctx.get(...)`), so a missing service degrades that one step instead of
+  failing the load.
+- Node 20.10+ to build from source, and pnpm 10+ or npm. The bundled `dist/`
+  needs neither.
+
+## Verification
+
+`pnpm run build` then three out-of-browser harnesses (details in
+[CONTRIBUTING.md](CONTRIBUTING.md)): the shipped artifact shapes and metadata,
+the delete chain against a disposable `DSH_HOME`, and the browser half under a
+fake module table. Rendered appearance in the browser is not covered by them —
+this project has no browser control.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the build, the commit-message
+standard (Conventional Commits) and the verification the maintainers expect.
+
+## Licence
+
+[MIT](LICENSE) © 2026 Phạm Văn Định

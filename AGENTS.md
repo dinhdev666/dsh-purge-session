@@ -1,0 +1,725 @@
+# AGENTS.md — working agreements for `@dinhdev666/dsh-purge-session`
+
+This file is the working agreement for anyone — human or agent — changing this
+repository. It records the constraints that are **not** obvious from the code,
+and the ones that were learned the hard way. Read it before changing the
+deletion order, the bundle identity, or the dialog.
+
+## What this project is
+
+A DeepSeek Harness plugin that permanently deletes one session. The Harness
+ships **Archive** (a reversible hide that keeps the log on disk) but no permanent
+delete, so this bundle implements the deletion itself.
+
+- Published at <https://github.com/dinhdev666/dsh-purge-session>, MIT licence,
+  © 2026 Phạm Văn Định.
+- Plugin Manager title: **DSH Purge Session** (the same string in every locale).
+- Current release: **1.0.0**.
+
+| Path | What it is |
+|---|---|
+| [`src/index.ts`](src/index.ts) | Host half: the purge route, the `purge_session` tool, and the `sweep_orphaned_checkpoints` maintenance tool. |
+| [`src/client.ts`](src/client.ts) | Browser half: the Session context-menu action, the confirmation dialog, and the nine dictionaries. |
+| [`src/dsh.d.ts`](src/dsh.d.ts) | Ambient types for the Harness services and the browser module table, because `@deepseek-ai/*` cannot be imported (see below). |
+| `dist/*.js` | The compiled artifacts a profile loads. **Committed on purpose** and never edited by hand. |
+| [`locale/*.json`](locale) | Plugin Manager metadata (`meta.title`, `meta.description`) for all nine languages. |
+| `cordis.patch.yml` | The Loader patch that composes the bundle into a profile. |
+| [`tools/`](tools) | `asar-node.ps1` (read Harness sources out of the installed ASAR), `render-svg.py` (SVG rasterizer), `dsh-session-wording.json` (the session terminology dumped from the shipped `ui-workspace` dictionary). |
+
+## The four identity invariants
+
+These are coupled. Change one without the others and something breaks; do not
+"tidy" them.
+
+1. **The package name and the bundle entry name are the same string.**
+   `package.json` declares `@dinhdev666/dsh-purge-session`, and
+   `cordis.patch.yml` inserts the entry with that exact `name`. The entry name is
+   the specifier the Loader resolves inside the profile *and* the key the Plugin
+   Manager addresses the row by, so a mismatch is not cosmetic: the row becomes
+   unaddressable (`{"code":"unaddressable"}` on disable/enable) because the
+   profile has no module under the other name. `verify-build.mjs` asserts the
+   equality.
+2. **`version` is `1.0.0`.** That is the plugin's first stable line; a change
+   that alters the package name, the entry points or the on-disk contract the
+   Host relies on is a major bump.
+3. **Every `locale/*.json` carries `meta.title: "DSH Purge Session"`.** The
+   Plugin Manager shows one brand in every language. Only `meta.description`
+   and the UI strings in the client dictionaries are translated.
+4. **`description` and `keywords` double as the GitHub listing.** The description
+   is the repository description (≤350 characters, one sentence, naming the Host
+   and the operation). Each keyword must be usable verbatim as a GitHub topic:
+   lower-case, hyphenated, ≤50 characters, at most 20 of them. Do not put prose
+   in `keywords`.
+
+The client module `id` in `src/client.ts` (`__ModuleLoader__.load({ id })`) is
+opaque to the browser, but it is kept equal to the package name so one string
+identifies the plugin everywhere.
+
+## TypeScript is the source, `dist/` is the artifact
+
+The project is written in TypeScript and compiled with the stock `tsc`. There is
+no bundler, and the two halves have different output shapes, both of which are
+load-bearing:
+
+| Source | Output | Shape |
+|---|---|---|
+| `src/index.ts` | `dist/index.js` | ESM for Node, with the object default export |
+| `src/client.ts` | `dist/client.js` | a **classic script**, with no `import`/`export` |
+
+`tsconfig.json` sets `rootDir: src`, `outDir: dist`, `module: ESNext` and
+`moduleDetection: auto`. That last option is what makes the client half safe:
+`src/client.ts` has no top-level import or export, so TypeScript classifies it
+as a script and emits it as one. That matters because
+`@deepseek-ai/dsh-client-modules` serves every plugin client bundle as a single
+concatenated script (`buildComboScript`) — a top-level `import` in
+`dist/client.js` would not be a module boundary, it would be a syntax error in
+the middle of the combined bundle. `verify-build.mjs` asserts both shapes.
+
+`types: ["node"]` is deliberately narrow, so `@types/react` is pulled in only by
+`src/client.ts`'s explicit `import('react')` type reference rather than
+globally. Because `lib` carries both `DOM` and the Node types, the Node and DOM
+`setTimeout` declarations disagree on the handle type; `bounded()` holds its
+deadline handle as `unknown` for that reason.
+
+**`dist/` is committed because the plugin is installed from the repository URL,
+and the package declares no lifecycle script on purpose.** pnpm refuses to
+install a git-hosted dependency that has *any* build script unless the user
+allowlisted it (`ERR_PNPM_GIT_DEP_PREPARE_NOT_ALLOWED`), and the Plugin Manager
+surfaces that refusal as an install error. That gate is protocol-independent —
+it applies to every install spec in "Installing from the URL" below. Verified:
+with a `prepare` script the install fails inside a clean project; without it, the
+same command installs the package and both entry points resolve. So there is no
+`prepare`, no `postinstall`, and no `publishOnly` — the only scripts are `build`
+and `typecheck`, which a user or contributor runs explicitly.
+
+`.gitattributes` pins text to LF in both the repository and the working tree.
+`tsc` always emits LF, so without that pin a CRLF checkout
+(`core.autocrlf=true`, the Windows default) would make every rebuild rewrite
+every line of `dist/` — a spurious whole-file diff. Rebuild and commit `dist/`
+in the same commit as any `src/` change.
+
+## The constraint that shapes everything
+
+**A profile-installed bundle cannot resolve `@deepseek-ai/*`.**
+
+The profile's `node_modules` holds only the profile's own bundles; the Harness
+packages live in the ASAR installation and are not resolvable from the profile
+project. Verified:
+
+```powershell
+node -e "console.log(require.resolve('@deepseek-ai/dsh-typert-protocol'))"
+# -> MODULE_NOT_FOUND, resolved from the profile package.json scope
+```
+
+Consequences, all of which are load-bearing:
+
+1. **The Host half imports nothing from Harness.** Every service is reached
+   through the Cordis context the plugin is handed:
+   `ctx.get('sessions')`, `ctx.get('workspaceRegistry')`,
+   `ctx.get('sessionPersistence')`, `ctx.get('connection')`, `ctx.get('tools')`.
+   Every access is optional by construction, so a profile that does not mount a
+   service loses that one step instead of failing the load.
+2. **The browser half may only use the browser's seeded module table** —
+   `react`, `react/jsx-runtime`, `react-dom`, `react-dom/client`, `zod`,
+   `@deepseek-ai/cordis`, `@deepseek-ai/dsh-client-store`,
+   `@deepseek-ai/dsh-client-ui-slots`, `@deepseek-ai/dsh-client-ui-primitives`,
+   `@deepseek-ai/dsh-client-ui-dockkit`. `react` and
+   `@deepseek-ai/dsh-client-store` are seeded, so no `dsh.client.external`
+   declaration is needed for them. A local `import` of a sibling file is **not**
+   available: the client half is one concatenated script, so anything it needs
+   lives in that one file.
+3. **The Typert Remote path is not available.** A browser contribution must
+   carry STRICT zod codecs, and `createTypertRemoteInfo` from
+   `@deepseek-ai/dsh-typert-protocol` is not in the seed table. The plugin uses
+   an **exact Fetch route** instead — the same shape
+   `@deepseek-ai/dsh-deepseek-chat-import` uses for its upload route. Exact
+   routes are owner-only: the shared `/api` handler answers 403 for every
+   principal that is not the owner, which is why an unauthenticated probe of the
+   route answers **401** and that is the proof the route is registered.
+
+## Export shape (a real trap)
+
+The Host half exports an **object**, not a bare function:
+
+```ts
+export const inject = ['connection', 'tools']
+export function apply(ctx: DshContext): void { /* ... */ }
+export default { inject, apply }
+```
+
+`export default apply` alone is **wrong**. The Loader's `unwrapExports` takes a
+module's `default` export first, so the plugin collapses to a bare function and
+the sibling `inject` export is discarded — `plugin.inject` is read from the
+plugin OBJECT (`cordis/src/registry.ts`), so the declared service dependencies
+would be silently lost. This was a real bug here; the fix is the object form, and
+`verify-host.mjs` asserts it.
+
+## The menu action must use `ctx.contextMenus.register`
+
+Do **not** contribute the menu row as a React element in the legacy
+`sidebar.workspaces.session.menu.item` slot. A raw `<button>` inherits the
+page's font size and has no icon slot, so it renders visibly larger than every
+built-in item and without a glyph.
+
+Contribute through `ctx.contextMenus.register({ target: 'session', ... })`
+instead. The shared menu then renders it with the host's own `MenuItemButton`:
+13px / 20px line-height, 6px gap, 34px min-height, the icon slot, and the
+danger treatment. The built-in Session actions are registered exactly this way
+in `@deepseek-ai/dsh-client-ui-workspace/src/client/index.ts`.
+
+The icon reuses the host's own key: `icon: { key: 'workspace.delete' }`. That
+key is already registered by ui-workspace with the trash glyph
+(`IconTrashOutlineRegular`), and a keyed slot resolves by key
+(`dsh-client-ui-renderer/src/client/scoped-slots.tsx`), so the glyph matches the
+host's other delete affordances with no new registration.
+
+## The confirmation dialog belongs in `shell.overlay`
+
+Not inside the menu row. Two independent reasons, both verified in the shipped
+code:
+
+1. The shared menu surface is `position: relative; isolation: isolate`
+   (`dsh-web-frontend/dist/assets/index-CSAdOBx6.css`), so it forms a stacking
+   context — a `position: fixed` backdrop rendered inside it cannot escape it.
+2. The menu unmounts its rows when it closes, so a dialog inside a row would be
+   destroyed before the user could answer.
+
+The shipped owner says the same thing in a comment
+(`dsh-client-ui-workspace/src/client/index.ts`): "The surfaces the actions
+raise live in the frame-wide layer: they must outlive the row menu the action
+sat in."
+
+The row and the dialog share state through a `defineStore` handle from
+`@deepseek-ai/dsh-client-store`: the menu action raises the request through an
+injected callback, the overlay entry reads it with `useStore`.
+
+The dialog is hand-written markup because `@deepseek-ai/dsh-client-ui-primitives`
+cannot be resolved by a profile bundle. It must therefore *reproduce* the host's
+own modal, not merely look close. The anatomy and metrics below were measured in
+the shipped stylesheet (`dsh-web-frontend/dist/assets/index-CSAdOBx6.css`, modules
+`_1ytzq_`/`_1cz0t_`/`_1ulci_`), which is the reference for any restyle:
+
+| Part | Host value |
+|---|---|
+| Stage | `position: fixed`, flex centre, `padding: max(24px, var(--dsh-frame-overlay-top, 24px)) 24px` |
+| Mask | `inset: var(--dsh-frame-chrome-top, 0px) 0 0`, `backdrop-filter: var(--dsw-mask-blur)`, fill `var(--dsw-alias-bg-mask-1)` |
+| Surface | `background: var(--dsw-alias-bg-layer-2)`, `border: 0`, `border-radius: var(--dsw-radius-panel)`, `box-shadow: var(--dsw-elevation-prominent)`, `padding: 0 0 24px` |
+| Width | `min(380px, 100%)`; a confirmation dialog `min(440px, 100%)`, `gap: 20px` |
+| Header | `padding: 22px 14px 12px 24px`; title 16px/24px, weight 500; close button 28×28 |
+| Description | `padding: 0 24px`; 14px/22px; `var(--dsw-alias-label-secondary)` |
+| Body | `margin-top: 20px`, `padding: 0 24px` |
+| Footer | `gap: 8px`, `justify-content: flex-end`, `padding: 0 24px` |
+| Button | height 36px, `padding: 0 14px`, `min-width: 72px`, `border-radius: var(--dsw-radius-md)`, 14px/22px |
+| Outline button | `box-shadow: inset 0 0 0 var(--dsh-hairline-width, .5px) var(--dsh-button-outline-color, var(--dsw-alias-border-l3))`; disabled `opacity: .4` |
+
+The destructive button follows `dsh-client-ui-workspace/src/client/rows/WorkspaceDialogs.tsx`:
+an **outline** button that is error-coloured only while enabled
+(`:not(:disabled) { color: var(--dsw-alias-state-error-primary) }`).
+
+### Every theme token you name must exist (a real trap)
+
+The first version of this dialog used `--dsw-alias-bg-overlay` as its surface.
+**That token does not exist** in the shipped stylesheet — the set has no
+`bg-overlay` at all. An undefined `var()` in `background` is simply invalid, so
+the dialog fell back to the browser's default white panel: correct-looking in
+light theme, a white slab in dark theme. That is the "dialog theme is not in
+sync with the DeepSeek Harness UI" report.
+
+There are 183 `--ds*`/`--dsh*`/`--dsw-*` names shipped; the surface token is
+`--dsw-alias-bg-layer-2`. Do not guess a token name — dump the list and check:
+
+```powershell
+# names come from the two shipped stylesheets
+$css = 'index-CSAdOBx6.css','vendor-DV2921Zo.css' | ForEach-Object {
+  Get-Content "<install dir>\node_modules\@deepseek-ai\dsh-web-frontend\dist\assets\$_" -Raw
+}
+[regex]::Matches($css -join '', '--ds[a-zA-Z0-9-]+') | ForEach-Object Value | Sort-Object -Unique
+```
+
+The client harness enforces this (see Verification): it reads the stylesheet text
+the plugin injects and fails if any `var(--ds...)` it names is missing from the
+shipped list, or if the removed `--dsw-alias-bg-overlay` reappears.
+
+### macOS: the desktop window is not a document
+
+`-webkit-app-region` matters. On the desktop build the host makes the title bar
+a drag region, so the overlay root sets `-webkit-app-region: no-drag` (the host's
+own overlay does the equivalent under `html[data-platform='darwin']`) — without
+it the dialog's buttons can drag the window instead of receiving the click.
+
+### A `defineStore` handle has no actions (a real trap)
+
+`defineStore(definition)` returns a **handle** — `{ spec, create }` — not live
+state. The mutation functions exist only on the instance `create()` returns:
+
+```js
+const handle = createPurgeRequestStore()   // { spec, create }
+const instance = handle.create()           // { actions, getSnapshot, subscribe, store, ... }
+instance.actions.request({ sessionId })    // the only way to mutate
+```
+
+The slot registration takes the HANDLE and calls `create()` itself, so the menu
+action must not reach for `handle.actions`. That is `undefined`, and the
+resulting `TypeError` is thrown inside the menu registry's `select()`, which
+catches everything and shows only the generic `contextMenu.failed` notice
+("Could not complete the action. Try again."). The confirmation dialog never
+opens, and nothing else is logged — this was a shipped bug in this plugin.
+
+Share ONE instance by passing `{ ...handle, create: () => instance }`, exactly
+as `dsh-client-ui-context-menu/src/client/index.ts` does for its menu store.
+Never pass the bare handle to both the writer and the slot: the overlay would
+mount its own second, permanently empty instance.
+
+## Deletion must be complete
+
+A purge removes every durable trace of the session:
+
+| Trace | How |
+|---|---|
+| Durable log | every `<home>/sessions/<projectKey>/<id>/` directory found by scanning the projects, for every id spelling, re-swept after the dispose-time drain |
+| Live memory entry | `ctx.sessions.flush(session)` then `ctx.sessions.detachEntered(entry)` — the store's own teardown path |
+| Live agent entry | `ctx.agents.detachEntered(entry)` — the agent registry is keyed by session id and outlives the Session store entry |
+| Workspace accounting | `workspace.detachSession(id)` on each accounting workspace |
+| Archived set | `workspaceRegistry.unarchiveSession(id)` |
+| Pinned set | `workspaceRegistry.unpinSession(id)` |
+| Projection checkpoint | `ctx.sessionProjectionCache.table.delete(id)` — the owning domain — with a directory scan as the file fallback |
+| Running work | `ctx.parallel('workspace/session-stop', { sessionId })`, plus `agent.cancel({ kind: 'disposed' })` and a bounded `whenIdle()` |
+| Terminals | `ctx.get('terminals').list(agent)` then `terminals.kill(agent, id, 'session deleted')`, before the agent entry goes |
+| Every open window | the store's `session/disposed` edge, which `dsh-api-session-controller` turns into `api-session/removed`; a session with no live entry is announced directly |
+
+### The order is the whole fix
+
+The shipped services write to disk **after** a session leaves the store. Two
+independent `session/disposed` listeners do it
+(`dsh-session-persistence-jsonl`'s `install()`, which drains buffered live
+events through the still-open write handle, and
+`dsh-session-projection-cache`'s `installWritePath()`, which writes a durable
+checkpoint and then marks the session clean). So removing files before detaching
+the session leaves both artifacts behind, and while the session stays resident
+`dsh-session-query`'s `listSessions()` keeps merging it into the Session list —
+which is the "it comes back after a reload" report.
+
+The purge therefore runs, in this order:
+
+1. cancel the turn and await idle (bounded, 15 s);
+2. `archiveSession(id, { stopActivity: true })` **and** a direct
+   `workspace/session-stop` dispatch — the archive call is the documented way to
+   reach the waterfall, but an already-archived id short-circuits it before
+   dispatching, and the waterfall is what removes the session's scheduled tasks;
+3. close the agent's terminals, while the agent entry is still resolvable;
+4. flush, then detach the live entry;
+5. detach the live agent-registry entry;
+6. drop the projection-cache row through its domain;
+7. remove the log directories (repeating the sweep, because step 4's drain can
+   re-create one);
+8. sleep one bounded settle, sweep the log once more, and drop the checkpoint
+   again — the dispose-time checkpoint has landed by now;
+9. detach the workspace accounting, clear the archive/pin sets, and drop the
+   registry's private header index.
+
+Step 8 is why the checkpoint is deleted twice: the first pass clears what was
+there, the second clears what the dispose wrote. Doing step 9 last is the other
+half of the "Ungrouped" fix — a failed removal must not leave a half-deleted
+session detached from its group.
+
+### The id has two spellings
+
+DSH mints top-level sessions as `session-<uuid>` and subagent sessions as a
+bare UUID. Older profiles and path-building plugins wrote either form, so every
+lookup — the live store, the log scan, the checkpoint — tries both, and the
+resolved header's own `id` is added to the candidate set.
+
+### Every wait is bounded, and its timer is referenced
+
+`bounded(work, ms)` races the work against a deadline so a stuck driver or a
+wedged writer cannot hang a delete. That deadline timer must **not** be
+`unref`'d: a purge can be the only work the process has in flight, and an
+unref'd timer lets the event loop drain and the process exit in the middle of a
+deletion that had already decided to proceed (observed as Node's "unsettled
+top-level await" warning). `sleep()`'s timer is referenced for the same reason.
+
+### Orphaned checkpoints are a separate, opt-in repair
+
+A checkpoint whose session no longer exists is residue from an earlier
+incomplete purge, and it still holds a copy of the conversation. It cannot be
+removed automatically with confidence, because a checkpoint can legitimately
+exist before its log directory does. `sweepOrphanedCheckpoints` is therefore a
+separate exported operation behind the `sweep_orphaned_checkpoints` tool, and it
+guards itself three ways: a live store entry is kept, a checkpoint newer than
+24 hours is kept, and only an id with no log directory in any project is
+removed. `dryRun` defaults to true.
+
+The projection checkpoint is a derived fold shortcut, so a leftover row is
+inert — but it holds a copy of the folded conversation text, the title and the
+turn outline, so a complete purge deletes it. The cache service exposes no
+delete, so the row is dropped through the domain the service owns
+(`ctx.get('sessionProjectionCache').table.delete(id)`), which is the only way
+the in-memory table and the file go together; deleting the file alone leaves the
+row resident and the next checkpoint re-publishes it. The file path is kept as a
+fallback: `<home>/storages/session_projcache/sessions/<encodeSegment(id)>.json`,
+the `per-record` layout of `dsh-storage-json` (`<root>/<table>/<key>.json`,
+confirmed against `dsh-session-projection-cache`'s `defineDomain({ name:
+'session_projcache', layout: 'per-record', tables: { sessions: ... } })`).
+
+The log path is derived exactly as the shipped JSONL backend derives it
+(`dsh-session-persistence-jsonl/src/format.ts`): `projectKey(cwd)` for the
+project directory and `encodeSegment(id)` for the session directory. **Both
+functions are duplicated in `src/index.ts` on purpose** — the backend's package
+cannot be imported. If the backend's encoding ever changes, this copy must
+change with it.
+
+### Find the directories by scanning, not by trusting the header
+
+Deriving one path from the stored header is not enough: a session directory is
+named after the `cwd` its log recorded, and that recorded `cwd` can differ from
+the project directory the directory actually sits in (a session that moved, a
+project key that changed). An `rm(dir, { force: true })` on the wrong path
+succeeds silently, and the purge reports success while the log survives.
+
+So the purge scans `<home>/sessions/*` and removes every `<project>/<id>`
+directory it finds, plus the header-derived candidate. `stat` guards each
+candidate (`force` also tolerates an absent path, which is why a bare `rm` cannot
+tell anyone whether it removed anything). Anything left unremovable is an error,
+not a success.
+
+### "Already gone" is success, not failure
+
+`SessionPersistence` has no delete API (it has create/open/stat/list) and the
+`list()/stat()` pair rescans the filesystem, so removing the directory really
+removes the session for every reader. But a second purge of the same id must not
+become an error the user cannot get out of: when the log, the accounting rows and
+the checkpoint are all already absent, the route answers
+`200 { ok: true, alreadyAbsent: true }` and still announces the removal, so the
+window drops a stale row. Only a truly unknown id is a `SESSION_NOT_FOUND`.
+
+### The Session list is disk ∪ memory — detach the entry, then announce
+
+`@deepseek-ai/dsh-session-query`'s `listSessions` merges the persisted headers
+with `ctx.sessions.list()` (the sessions the host still holds resident). That is
+why the browser's list could keep showing a purged session, re-grouped under
+"Chưa nhóm" by the accounting detach, and why a second attempt then failed on an
+already-deleted log — the "it only moves the session to Ungrouped" report.
+
+Removing the files is not enough on its own, and neither is assuming the store
+has no unload path: `@deepseek-ai/dsh-session`'s store exposes
+`detachEntered(entry)`, its own teardown path. It deletes the entry, drops the
+attachment, and emits `session/disposed`. `dsh-session-manager-new` and
+`dsh-plugin-session-delete` both call it, and so does this purge. The entered
+record is at `ctx.sessions.store.get(id)`.
+
+The removal is then announced through the shipped notification path, not a
+client refresh:
+
+1. The store's `session/disposed` edge reaches
+   `dsh-api-session-controller`, which emits `api-session/removed` (a forwarded
+   Remote event, declared in `dsh-api-remotes/src/remote-events.ts`).
+2. The client's Session manager applies it: `handleSessionRemoved` →
+   `recordMutation({ kind: 'remove' })`, so the row goes.
+
+A session with no live entry (an already-purged id, or one this Host never had
+resident) has nothing to dispose, so the purge emits `api-session/removed`
+itself.
+
+**Do not follow that with `sessions.refresh()`.** A pull re-reads the union
+above and puts the row of a resident session straight back — the same symptom,
+recreated by the fix.
+
+## Language
+
+The installed Harness ships **eight** locales — `zh`, `en`, `ja`, `es`, `fr`,
+`de`, `ru`, `pt` (every shipped package's `locale/` directory carries exactly
+that set) — and this profile adds `vi` through the third-party
+`@dinhdev666/dsh-vi-pack` bundle. The plugin therefore ships **all nine**
+dictionaries in `src/client.ts`, registers all nine under its namespace
+`dshPurgeSession`, and ships `locale/<code>.json` metadata for the same nine.
+
+Two different things are localized, and one deliberately is not:
+
+- **`meta.title` is the brand and is identical in all nine files:**
+  `DSH Purge Session`. The Plugin Manager must show one recognizable name.
+- **`meta.description` and the UI strings are translated.** The wording follows
+  the Harness's own terms for the same operations, so the menu reads as part of
+  the product. The reference is the shipped `dsh-client-ui-workspace`
+  dictionary, dumped to `tools/dsh-session-wording.json`:
+
+| | Session | Archive session | Unarchive session | Confirm | Cancel |
+|---|---|---|---|---|---|
+| zh | 会话 | 归档会话 | 取消归档 | — | 取消 |
+| en | session | Archive session | Unarchive session | — | Cancel |
+| ja | セッション | セッションをアーカイブ | セッションのアーカイブを解除 | — | キャンセル |
+| es | sesión | Sesión de archivo | Desarchivar sesión | — | Cancelar |
+| fr | session | Séance d'archivage | Session de désarchivage | — | Annuler |
+| de | Sitzung | Archivsitzung | Sitzung dearchivieren | — | Abbrechen |
+| ru | сеанс | Архив сеанса | Разархивировать сеанс | — | Отмена |
+| pt | sessão | Sessão de arquivamento | Desarquivar sessão | — | Cancelar |
+| vi | phiên | Lưu trữ phiên | Bỏ lưu trữ phiên | Xác nhận xóa | Hủy |
+
+Two rules the copy follows, in every language:
+
+- **Session, never "conversation".** That is the Harness's term in every locale,
+  and Vietnamese in particular says **phiên**, never *phiên chat*.
+- **Deletion is irreversible in the copy**; it is not an archive. The dialog says
+  what is deleted, not merely "Delete".
+
+The `{title}` and `{message}` placeholders are kept exactly as the host's own
+confirm dialogs use them, so a translator can move them freely.
+
+### Re-dumping the reference table
+
+`tools/dsh-session-wording.json` is a snapshot. After a Harness upgrade, refresh
+it from the installed `dsh-client-ui-workspace` bundle, which declares its
+dictionaries as `const <code>={` blocks right before
+`ctx.locale.register(NS,{zh,en,ja,es,fr,de,ru,pt})`:
+
+```js
+const text = readFileSync(asarPathTo('@deepseek-ai/dsh-client-ui-workspace/lib/client.js'), 'utf8')
+const codes = ['zh', 'en', 'ja', 'es', 'fr', 'de', 'ru', 'pt']
+for (const code of codes) {
+  const at = text.indexOf('const ' + code + '={')
+  // Take the balanced `{...}` literal from `at`, evaluate it, and keep the keys
+  // this plugin's copy mirrors (menu.archiveSession, archive.confirm.*, ...).
+}
+```
+
+Reading the ASAR from PowerShell needs `tools/asar-node.ps1`; the file itself is
+not readable by a `node` from `PATH`.
+
+## Icon conventions
+
+The Plugin Manager draws the surrounding tile, so the SVG must not draw a
+background. All shipped plugin icons share one root element:
+
+```xml
+<svg width="36" height="36" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+```
+
+The house style is a gradient body plus a white stroked mark on top:
+
+- gradient body — `#7AC2FF`/`#67C7FE`/`#86B8F5` → `#4A65E8`/`#3F77D8`/`#5269E1`,
+  often with `fill-opacity="0.85"`;
+- white mark — `#FFFFFF`, `stroke-width` 1.25–2.4, `stroke-linecap="round"`;
+- cyan accent — `#45D9E7`/`#51CFDB`;
+- no `<text>`, `<script>`, `<style>`, `<image>`, or `foreignObject`; gradient
+  ids are unique and plugin-scoped.
+
+`icon.svg` here follows `@deepseek-ai/dsh-deepseek-chat-import` — the same
+chat-bubble geometry, gradient and accent — because it is the closest subject
+in the shipped set. Verify any icon change by rendering it:
+
+```powershell
+python tools/render-svg.py icon.svg icon-preview.png
+```
+
+`tools/render-svg.py` is a small SVG-to-PNG rasterizer written for this
+project, because the Harness ships no SVG rasterizer and the machine has no
+`rsvg-convert`/`inkscape`/ImageMagick. Read the PNG before committing an icon.
+
+## Platforms: Windows, macOS and Linux
+
+Nothing in either half is Windows-specific, and this was checked rather than
+assumed:
+
+- **Home resolution** mirrors `@deepseek-ai/dsh-home-paths` exactly:
+  `DSH_HOME` when set (a leading `~` or `~/` expanded against the OS home),
+  otherwise `join(homedir(), '.dsh')`. Do **not** re-derive it from
+  `process.env.HOME ?? process.env.USERPROFILE`: that is not what the Harness
+  uses, and on macOS `DSH_HOME=~/somewhere` would resolve against the *current
+  working directory* instead of the home directory — silently purging nothing.
+- **Paths** come from `node:path` (`join`/`resolve`) and the duplicated
+  `projectKey`/`encodeSegment` are pure string functions, so
+  `/Users/me/dev/app` encodes exactly as the backend encodes it.
+- **The lease never blocks the delete.** `dsh-session-persistence-jsonl`'s
+  `lease.ts` holds a POSIX `flock` on `session.lock` (Windows: a named
+  semaphore) — "never a file lock or handle, so readers, searches, and directory
+  removal proceed freely while the lock is held". On macOS the lock file lives
+  *inside* the session directory that the purge removes.
+- **No OS restriction and one build step**: `package.json` has `type: module`,
+  plain `exports`, no `os`/`cpu` fields, and no bundler — one `tsc` run produces
+  both artifacts, so macOS, Linux and Windows build identically. The compiled
+  artifacts ship in the repository, so installing from the URL needs no build at
+  all.
+- The browser half is platform-independent, except for the one desktop-window
+  rule noted above (`-webkit-app-region: no-drag`).
+
+## Reading the Harness sources
+
+The Harness is installed inside an ASAR archive. Native `ls`/`cat`/`grep` and a
+Node from `PATH` **cannot** read it. Use the file-read tool with absolute ASAR
+paths, or the ASAR-aware helper:
+
+```powershell
+$js = @'
+const fs = require("node:fs");
+const path = require("node:path");
+const nm = path.resolve(process.env.DSH_INSTALL_DIR, "..");
+// ... read under nm
+process.exit(0);
+'@
+& ".\tools\asar-node.ps1" -Script $js
+```
+
+Always end the script with `process.exit(0);` — the Electron host does not
+close on its own and the call will hang.
+
+Useful paths:
+
+- Services and their exact methods: `cordis_inspect_query` with
+  `Service.listService`.
+- Live slots: `cordis_inspect_query` with `Slots.listSubTree`.
+- Live tools: `cordis_inspect_query` with `Tool.listTools`.
+- The installed packages: `<install dir>\node_modules\@deepseek-ai\<pkg>\src\`.
+- The built browser bundle and CSS:
+  `<install dir>\node_modules\@deepseek-ai\dsh-web-frontend\dist\assets\`.
+
+## Verification
+
+Before calling a change done:
+
+1. `pnpm run build`, and keep `dist/` in the same commit as `src/`.
+2. `plugin_manager install_bundle` the workspace directory, then toggle the row
+   off and on (`set_plugin`) so a changed module is actually reloaded — the
+   bundle is a link to this directory, so the file changes but a running module
+   does not. A successful toggle also proves the entry name still resolves.
+3. Confirm the route is registered by probing it; an unauthenticated probe
+   answers **401**, which is the owner gate doing its job.
+4. Exercise the deletion against a **disposable fixture**: write a real session
+   log under `<home>/sessions/<projectKey>/<id>/session.v4.jsonl.zstd` (zstd
+   frame, header line `{"type":"session","version":4,...}`), add the id to a
+   workspace's `sessionIds`, purge it, and check that the log directory, the
+   workspace entry, the archived and pinned sets, and the projection checkpoint
+   are all gone.
+5. Confirm no other session was touched: compare the session-log directory
+   count and every workspace's `sessionIds` count before and after.
+
+Rendered appearance in the browser is **not** verified by these steps — this
+project has no browser control. Say so rather than claiming a visual check.
+
+### The three out-of-browser harnesses
+
+All live in `%TEMP%\dshpurge-verify\`, outside this repository, and drive the
+real files from disk — nothing is stubbed except the framework itself. They load
+the **compiled** artifacts, so a stale `dist/` is caught rather than hidden.
+Regenerate `dist/` with `pnpm run build` before running them.
+
+- `verify-build.mjs` checks the shipped shapes, the identity invariants and the
+  language coverage: `dist/index.js` is ESM with the object default export (a
+  bare-function default would silently discard `inject`), `dist/client.js` has no
+  top-level `import`/`export` (it is concatenated into one classic script),
+  neither artifact still contains TypeScript, the manifest's name/version/
+  author/licence/repository/description/keywords are the expected ones, the
+  bundle entry name equals the package name, `locale/` covers exactly the nine
+  languages with the brand title, and the Vietnamese copy never says
+  "phiên chat".
+- `verify-host.mjs` imports `dist/index.js` and runs `purgeSession` and
+  `sweepOrphanedCheckpoints` against a throwaway `DSH_HOME` fixture: a live
+  resident target session, a bystander in the same project, an archived session
+  with scheduled work, a session with a non-ASCII id, a header-less session
+  directory, a session whose header `cwd` disagrees with the project directory
+  it sits in, and an accounting-only phantom. Its fakes model the two shipped
+  residue sources: the fake persistence drain **deliberately re-creates the
+  target's log directory** on `session/disposed`, and the fake projection cache
+  keeps an in-memory table the sweep can inspect. It asserts the cancel/idle/
+  flush/detach order, the terminal close before the agent entry goes, the log
+  and checkpoint removals *after* that re-creation, the domain-level row drop,
+  the workspace/archive/pin/header-index detachments, the `api-session/removed`
+  behaviour (announced by the dispose for a live session, by the plugin for a
+  cold one), the orphan sweep's three guards and its dry run, the route's 400 /
+  200 already-absent / 200 ok answers, that bystanders survive, that an unknown
+  id is `SESSION_NOT_FOUND`, and the platform seams (a `~`-prefixed `DSH_HOME`
+  is not resolved against the working directory).
+- `verify.js` loads `dist/client.js` through `window.__ModuleLoader__.load`, with
+  a faithful copy of the shipped `defineStore`/`createSnapshotStore`, a minimal
+  React, and a fake context that records registrations. It then walks the
+  rendered dialog tree, presses the confirm button, and checks the label, the
+  route, the Vietnamese notice, the settle, and that the Session list is *not*
+  re-pulled. It also checks the injected CSS against the shipped token list
+  (`tokens.json`, dumped from the two stylesheets) and against the host's dialog
+  metrics.
+
+Run all three with the Harness's own Node:
+
+```powershell
+$env:ELECTRON_RUN_AS_NODE = '1'
+& $env:DSH_NODE_EXECUTABLE "$env:TEMP\dshpurge-verify\verify-build.mjs"
+& $env:DSH_NODE_EXECUTABLE "$env:TEMP\dshpurge-verify\verify-host.mjs"
+& $env:DSH_NODE_EXECUTABLE "$env:TEMP\dshpurge-verify\verify.js"
+```
+
+### A real-home purge, still without touching a user session
+
+The three harnesses stub the framework. To exercise the real `DSH_HOME` — the
+actual `storages` layout, the actual encoding — without deleting anything the
+user owns, write a disposable fixture under a project key nothing else uses and
+purge it with a bare context:
+
+```js
+const mod = await import('file:///D:/DevSpace/dsh-purge-session/dist/index.js')
+const report = await mod.purgeSession({ logger: { warn: console.log }, get: () => undefined }, 'session-purge-selftest-0001')
+```
+
+Create `<home>/sessions/--D-DevSpace-purge-selftest--/<id>/session.v4.jsonl.zstd`
+and `<home>/storages/session_projcache/sessions/<id>.json` first, then assert
+both are gone, that `report.checkpointRemoved` is true, that
+`api-session/removed` was emitted, and that a second purge reports
+`SESSION_NOT_FOUND` (which the route turns into `alreadyAbsent: true`). Run the
+same script against `sweepOrphanedCheckpoints` with `dryRun: true` to see what
+the sweep would remove from the real home before it removes anything.
+
+Delete temp fixture homes (`%TEMP%\dsh-purge-home-*`) after a run.
+
+### Installing from the URL
+
+The published artifact is the acceptance test for the install path:
+
+```sh
+mkdir /tmp/installtest && cd /tmp/installtest
+pnpm init
+pnpm add https://github.com/dinhdev666/dsh-purge-session
+```
+
+It must resolve to `@dinhdev666/dsh-purge-session@1.0.0` with `dist/index.js`,
+`dist/client.js`, nine `locale/*.json` files, `LICENSE` and
+`CONTRIBUTING.md` — with no build-script approval prompt, because the package
+declares no lifecycle script.
+
+The repository is public, so HTTPS needs no credentials. The Plugin Manager's own
+spec classifier accepts every form below: `@deepseek-ai/dsh-plugin-manager`'s
+`install-spec` recognises a shorthand (`/^(?:github|gitlab|bitbucket|gist):/i`),
+a git URL (`/^git(?:\+[a-z]+)?:\/\/|^git@[^:]+:/i`) and a hosted repository URL
+(`/^https?:\/\/[^/]+\/[^/]+\/[^/#]+(?:\.git)?(?:#.*)?$/i`) — the last is what a
+plain `https://github.com/<owner>/<repo>` is. Each spec was then verified to
+install the same package with pnpm. Keep the README table and this list in step:
+
+| Spec | Note |
+|---|---|
+| `https://github.com/dinhdev666/dsh-purge-session` | Shortest; no `.git` suffix needed |
+| `https://github.com/dinhdev666/dsh-purge-session.git` | With the suffix `git clone` prints |
+| `git+https://github.com/dinhdev666/dsh-purge-session.git` | Explicit git-over-HTTPS |
+| `github:dinhdev666/dsh-purge-session` | The DSH shorthand; the form the Plugin Manager field takes |
+| `dinhdev666/dsh-purge-session` | Bare GitHub shorthand pnpm also resolves |
+| `git+ssh://git@github.com/dinhdev666/dsh-purge-session.git` | For a private fork or an SSH-authenticated machine |
+| ~~`git@github.com:dinhdev666/dsh-purge-session.git`~~ | **Rejected:** scp-style is valid for `git clone` but pnpm answers `ERR_PNPM_UNSUPPORTED_PROTOCOL` |
+
+## Release
+
+The published version is the `version` field and nothing else; there is no
+version string in either artifact. To cut a release:
+
+1. bump `version` (`major` for the identity invariants above, `minor` for a new
+   user-visible capability, `patch` for a fix),
+2. rebuild `dist/` with `pnpm run build`,
+3. run the three harnesses,
+4. commit with a `release` scope, for example:
+
+```
+release: 1.0.1
+```
+
+A `release` commit contains only the version bump and the rebuilt artifacts, so
+it can be tagged directly. Anything a user must act on — a rename, a moved entry
+point, a changed file layout — belongs in the commit body and, if it needs
+explaining, in `README.md`.
+
+Changelog entries live in the release commit body rather than in a separate
+file: the commit history is the changelog, and a second list would only drift
+from it.
