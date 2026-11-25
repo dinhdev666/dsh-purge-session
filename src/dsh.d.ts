@@ -23,7 +23,19 @@ interface DshSessionHeader {
   readonly id: string
   readonly cwd?: string
   readonly createdAt?: number
+  /** Direct creator of a subagent Session; a fork may also carry one. */
   readonly parentSession?: string
+  /** Whether this Session holds a fork-inherited prefix. */
+  readonly isSeeded?: boolean
+  /**
+   * Coarse classification of a session created as a subagent child. The shipped
+   * `dsh-session` header contract is explicit that `parentSession` alone does
+   * NOT classify a session as a subagent — "use `origin` for that distinction"
+   * — because an ordinary fork keeps its source id in `parentSession`.
+   */
+  readonly origin?: 'subagent'
+  /** Parent depth + 1 for a subagent child; absent (zero) for a top-level session. */
+  readonly delegationDepth?: number
   readonly version?: number
 }
 
@@ -84,10 +96,51 @@ interface DshPersistenceHandle {
   close(): Promise<void>
 }
 
+/**
+ * One stored-session observation. `SessionPersistence.list()` answers with these
+ * snapshots (header plus revision), not with bare headers, so a reader must
+ * accept both shapes: an older Host returned headers directly.
+ */
+interface DshSessionPersistenceSnapshot {
+  readonly header?: DshSessionHeader
+}
+
 /** `@deepseek-ai/dsh-session-persistence`'s service face. */
 interface DshSessionPersistenceService {
   open(id: string, access: string): Promise<DshPersistenceHandle>
-  list(): Promise<DshSessionHeader[]>
+  list(): Promise<readonly (DshSessionHeader | DshSessionPersistenceSnapshot)[]>
+}
+
+/** One row of `@deepseek-ai/dsh-session-query`'s `listSessions()`. */
+interface DshSessionQueryRecord {
+  readonly header?: DshSessionHeader
+}
+
+/** `@deepseek-ai/dsh-session-query`'s service face, narrowed to the listing. */
+interface DshSessionQueryService {
+  listSessions?(): Promise<readonly DshSessionQueryRecord[]>
+}
+
+/**
+ * One row of `ctx.subagents.listDescendants()`: a child Session discovered
+ * through its parent's durable `subagentCatalog` projection, or a diagnostic
+ * for a branch whose catalog could not be read.
+ */
+interface DshSubagentDescendant {
+  readonly kind: string
+  readonly id: string
+  /** Catalog that holds this child; absent only for a malformed row. */
+  readonly parentId?: string
+  readonly depth?: number
+}
+
+/**
+ * `@deepseek-ai/dsh-subagent`'s service face. `listDescendants` is the shipped
+ * catalog walk; it is optional because a profile without subagent support does
+ * not mount the service, and the purge then falls back to the header lineage.
+ */
+interface DshSubagentService {
+  listDescendants?(rootSessionId: string, signal?: AbortSignal): Promise<readonly DshSubagentDescendant[]>
 }
 
 /** One accounting workspace record. */

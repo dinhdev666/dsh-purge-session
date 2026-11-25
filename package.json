@@ -1,7 +1,7 @@
 {
   "name": "@dinhdev666/dsh-purge-session",
   "version": "1.0.0",
-  "description": "Permanently delete one DeepSeek Harness session: durable log, workspace accounting, live memory entry, archive/pin entries and projection cache. Sidebar action plus agent tools, TypeScript, nine UI locales, MIT.",
+  "description": "Permanently delete a DeepSeek Harness session and every subagent session it started — durable log, workspace accounting, live memory entries, archive/pin entries and projection cache — from the sidebar or an agent tool.",
   "type": "module",
   "license": "MIT",
   "author": {

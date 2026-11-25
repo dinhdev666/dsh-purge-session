@@ -38,6 +38,23 @@
  * own), drops the derived checkpoint through its owning storage domain, and
  * only then removes the log — re-sweeping for a directory a late drain may
  * have re-created.
+ *
+ * ## A session is the root of a tree
+ *
+ * A subagent is a Session of its own: its own log directory, its own live
+ * entries, its own projection checkpoint. It is linked to its parent only by
+ * the durable `SessionHeader.parentSession` field, so a purge that walks one id
+ * leaves every child behind — and the Session list is disk ∪ memory, so those
+ * children keep appearing in the sidebar under a parent that no longer exists.
+ *
+ * The purge therefore resolves the whole family first (see
+ * {@link collectDescendants}), stops the root's work — the shipped
+ * `workspace/session-stop` waterfall already cancels running descendants — and
+ * then removes the descendants deepest-first, each through the same single
+ * session purge, before it removes the root. Only `origin === 'subagent'`
+ * counts as a child: a fork keeps its source id in `parentSession` but is a
+ * conversation of its own, and deleting it would remove work nobody asked to
+ * delete.
  */
 
 import { readdir, rm, stat } from 'node:fs/promises'
@@ -50,6 +67,12 @@ export const PURGE_PATH = '/api/dsh-purge-session/purge'
 /** Browser-relative form of {@link PURGE_PATH}; the page resolves it against its document base. */
 export const PURGE_ROUTE = PURGE_PATH.slice(1)
 
+/** Exact route below `/api` that answers what a purge would remove. */
+export const PREVIEW_PATH = '/api/dsh-purge-session/preview'
+
+/** Browser-relative form of {@link PREVIEW_PATH}. */
+export const PREVIEW_ROUTE = PREVIEW_PATH.slice(1)
+
 /** How long the purge waits for a cancelled turn to go idle before deleting anyway. */
 const IDLE_TIMEOUT_MS = 15_000
 
@@ -58,6 +81,12 @@ const DRAIN_SETTLE_MS = 250
 
 /** How many times the purge re-sweeps for a log directory a late drain re-created. */
 const SWEEP_ATTEMPTS = 3
+
+/**
+ * How deep the descendant walk goes. A real delegation tree is shallow; the cap
+ * only exists so a hand-edited `parentSession` chain cannot walk forever.
+ */
+const MAX_DESCENDANT_DEPTH = 32
 
 /** One JSON value the route answers with. */
 interface PurgeAnswer {
@@ -70,6 +99,22 @@ interface PurgeAnswer {
   detached?: boolean
   detachedAgents?: number
   terminalsClosed?: number
+  /**
+   * The subagent sessions the request covered. A purge reports one row per
+   * descendant with `ok`/`directories`; a preview reports the same ids with
+   * their depth and nothing else, because nothing was touched.
+   */
+  descendants?: { id: string; depth: number; ok?: boolean; directories?: string[]; error?: string }[]
+}
+
+/** How one descendant of the requested session resolved. */
+export interface DescendantPurge {
+  id: string
+  /** Edge distance from the requested session; a direct child is `1`. */
+  depth: number
+  ok: boolean
+  directories: string[]
+  error?: string
 }
 
 /** What one successful purge removed. */
@@ -80,6 +125,23 @@ export interface PurgeReport {
   detached: boolean
   detachedAgents: number
   terminalsClosed: number
+  /** The subagent sessions removed with the requested one, deepest first. */
+  descendants: DescendantPurge[]
+  /** True when the requested session itself had no trace left (children did). */
+  alreadyAbsent: boolean
+}
+
+/** One descendant the preview would remove, before anything is touched. */
+export interface DescendantPreview {
+  id: string
+  depth: number
+}
+
+/** What a preview found below one session. */
+export interface PreviewReport {
+  sessionId: string
+  descendants: DescendantPreview[]
+  total: number
 }
 
 /** What one orphan sweep found and removed. */
@@ -199,6 +261,154 @@ function sessionIdVariants(id: string): string[] {
     variants.push(`session-${id}`)
   }
   return variants
+}
+
+/** One session found below the requested one, with the depth it was found at. */
+interface DescendantRef {
+  id: string
+  depth: number
+}
+
+/**
+ * Read one session header out of either shape a Host hands back.
+ *
+ * `SessionPersistence.list()` answers with snapshots (`{ header, revision }`)
+ * while `SessionStore.list()` answers with live Sessions; a Host may also be
+ * old enough to return bare headers. Accepting all three keeps the lineage walk
+ * working across releases instead of silently finding no children at all.
+ *
+ * @param value - one listed entry, in any of those shapes.
+ * @returns the header, or `undefined` when the entry carries no usable id.
+ */
+function headerOf(value: unknown): DshSessionHeader | undefined {
+  if (typeof value !== 'object' || value === null) return undefined
+  const record = value as { header?: unknown }
+  const candidate = (record.header ?? value) as Partial<DshSessionHeader>
+  return typeof candidate.id === 'string' && candidate.id.length > 0
+    ? candidate as DshSessionHeader
+    : undefined
+}
+
+/**
+ * Every session header the Host can see, deduplicated by id.
+ *
+ * Three sources are unioned because each one is blind somewhere: the
+ * persistence listing sees durable sessions (including subagent children whose
+ * parent is already gone), the live store sees resident sessions whose header
+ * may not be flushed yet, and `sessionQuery` sees what the Session list is
+ * built from. A source that is missing or throws contributes nothing — the
+ * purge must not fail because one optional service is absent.
+ *
+ * @param ctx - Host context carrying the Harness services.
+ * @returns the headers, in first-seen order.
+ */
+async function knownSessionHeaders(ctx: DshContext): Promise<DshSessionHeader[]> {
+  const byId = new Map<string, DshSessionHeader>()
+  const add = (value: unknown): void => {
+    const header = headerOf(value)
+    if (header !== undefined && !byId.has(header.id)) byId.set(header.id, header)
+  }
+  try {
+    const persistence = ctx.get('sessionPersistence') as DshSessionPersistenceService | undefined
+    for (const snapshot of await (persistence?.list() ?? [])) add(snapshot)
+  } catch { /* an unreadable backend contributes no lineage */ }
+  try {
+    const sessions = sessionsService(ctx)
+    for (const session of sessions?.list() ?? []) add(session)
+  } catch { /* a store that cannot list contributes no lineage */ }
+  try {
+    const query = ctx.get('sessionQuery') as DshSessionQueryService | undefined
+    for (const record of await (query?.listSessions?.() ?? [])) add(record)
+  } catch { /* an absent query service contributes no lineage */ }
+  return [...byId.values()]
+}
+
+/**
+ * The parent → children index of every subagent session the Host can see.
+ *
+ * Two relations are indexed, because neither one alone is complete:
+ *
+ *   - the **header lineage** (`SessionHeader.parentSession` where
+ *     `origin === 'subagent'`), which is durable and covers children whose
+ *     parent catalog is already gone;
+ *   - the **subagent catalog** (`ctx.subagents.listDescendants`), which covers
+ *     a child that has no readable header of its own yet.
+ *
+ * `origin` is the discriminator, exactly as the shipped `dsh-session` header
+ * contract and the `dsh-api-session-controller` client lineage require: a fork
+ * records where it branched from but is a conversation of its own, so it is
+ * never indexed as a child.
+ *
+ * @param ctx - Host context carrying the Harness services.
+ * @param roots - identities whose catalogs are read, in caller order.
+ * @returns the index, keyed by the parent id as it was stored.
+ */
+async function subagentIndex(ctx: DshContext, roots: string[]): Promise<Map<string, string[]>> {
+  const index = new Map<string, string[]>()
+  const link = (parent: string, child: string): void => {
+    if (parent.length === 0 || child.length === 0 || parent === child) return
+    const list = index.get(parent)
+    if (list === undefined) index.set(parent, [child])
+    else if (!list.includes(child)) list.push(child)
+  }
+  for (const header of await knownSessionHeaders(ctx)) {
+    const parent = header.parentSession
+    if (typeof parent !== 'string' || header.origin !== 'subagent') continue
+    link(parent, header.id)
+  }
+  const subagents = ctx.get('subagents') as DshSubagentService | undefined
+  if (subagents?.listDescendants !== undefined) {
+    for (const root of roots) {
+      try {
+        for (const entry of await (subagents.listDescendants(root) ?? [])) {
+          if (entry?.kind !== 'child') continue
+          if (typeof entry.id !== 'string' || entry.id.length === 0) continue
+          link(typeof entry.parentId === 'string' ? entry.parentId : root, entry.id)
+        }
+      } catch {
+        // A root whose catalog cannot be read simply has no catalog children;
+        // the header lineage above is still walked.
+      }
+    }
+  }
+  return index
+}
+
+/**
+ * Every subagent session below one session, deepest first.
+ *
+ * The walk is breadth-first from every spelling of the requested id, so a child
+ * is found regardless of which spelling its parent recorded, and a visited set
+ * makes a hand-edited `parentSession` cycle terminate instead of looping. The
+ * result is reversed, so a descendant is always removed before the session it
+ * descends from: no child outlives its parent by more than one call.
+ *
+ * The family is gathered **before** anything is removed, because the catalog
+ * walk reads the root's own log — deleting the root first would make its
+ * descendants undiscoverable.
+ *
+ * @param ctx - Host context carrying the Harness services.
+ * @param roots - candidate identities of the requested session.
+ * @returns the descendants, deepest first.
+ */
+async function collectDescendants(ctx: DshContext, roots: string[]): Promise<DescendantRef[]> {
+  const index = await subagentIndex(ctx, roots)
+  const seen = new Set<string>(roots)
+  const found: DescendantRef[] = []
+  let frontier: string[] = [...roots]
+  for (let depth = 1; frontier.length > 0 && depth <= MAX_DESCENDANT_DEPTH; depth += 1) {
+    const next: string[] = []
+    for (const parent of frontier) {
+      for (const child of index.get(parent) ?? []) {
+        if (seen.has(child)) continue
+        seen.add(child)
+        found.push({ id: child, depth })
+        next.push(child)
+      }
+    }
+    frontier = next
+  }
+  return found.reverse()
 }
 
 /** One message rendered for a tool result or a UI notice. */
@@ -776,8 +986,9 @@ async function knownSessionSegments(ctx: DshContext): Promise<Set<string>> {
   // witness; an unreachable one simply adds nothing.
   try {
     const persistence = ctx.get('sessionPersistence') as DshSessionPersistenceService | undefined
-    for (const header of await persistence?.list() ?? []) {
-      if (typeof header?.id === 'string' && header.id.length > 0) found.add(encodeSegment(header.id))
+    for (const snapshot of await persistence?.list() ?? []) {
+      const header = headerOf(snapshot)
+      if (header !== undefined) found.add(encodeSegment(header.id))
     }
   } catch {
     // A failing listing must not make the sweep delete more, only less.
@@ -865,7 +1076,7 @@ export class SessionNotFoundError extends Error {
 }
 
 /**
- * Remove one session permanently.
+ * Remove one session and nothing else.
  *
  * A session that no longer exists on disk is not an error: the caller may still
  * list it (a browser row outliving the artifact), so every durable trace is
@@ -876,10 +1087,7 @@ export class SessionNotFoundError extends Error {
  * @param id - Session identity to remove.
  * @returns a report describing what was removed.
  */
-export async function purgeSession(ctx: DshContext, id: string): Promise<PurgeReport> {
-  if (typeof id !== 'string' || id.length === 0) {
-    throw new TypeError('purge requires a non-empty sessionId')
-  }
+async function purgeOne(ctx: DshContext, id: string): Promise<PurgeReport> {
   const requested = sessionIdVariants(id)
   const header = await readHeader(ctx, requested)
   // The header is the authority on the session's own id, so its spelling is
@@ -928,6 +1136,95 @@ export async function purgeSession(ctx: DshContext, id: string): Promise<PurgeRe
     detached,
     detachedAgents,
     terminalsClosed,
+    descendants: [],
+    alreadyAbsent: false,
+  }
+}
+
+/**
+ * Remove one session and every subagent session below it.
+ *
+ * A subagent is a Session of its own — its own log directory, its own live
+ * entries, its own projection checkpoint — linked to its parent only by the
+ * durable `parentSession` header field. Removing one id therefore leaves the
+ * whole subtree behind, and because the Session list is disk ∪ memory those
+ * children keep showing up under a parent that no longer exists.
+ *
+ * The family is resolved first ({@link collectDescendants}), the root's work is
+ * stopped second — the shipped `workspace/session-stop` waterfall cancels
+ * running descendants with their parent — and only then is each descendant
+ * removed deepest-first through {@link purgeOne}, before the root itself. A
+ * descendant that cannot be removed is reported and does not abort the root:
+ * the session the user clicked is the one that must go.
+ *
+ * @param ctx - Host context carrying the Harness services.
+ * @param id - Session identity to remove.
+ * @returns a report describing what was removed, descendants included.
+ */
+export async function purgeSession(ctx: DshContext, id: string): Promise<PurgeReport> {
+  if (typeof id !== 'string' || id.length === 0) {
+    throw new TypeError('purge requires a non-empty sessionId')
+  }
+  const roots = sessionIdVariants(id)
+  const descendants = await collectDescendants(ctx, roots)
+
+  // Stop the root before touching its children: a running parent can spawn more
+  // of them, and the shipped waterfall is what cancels the ones already running.
+  if (descendants.length > 0) await stopSessionWork(ctx, id, roots)
+
+  const removed: DescendantPurge[] = []
+  for (const descendant of descendants) {
+    try {
+      const report = await purgeOne(ctx, descendant.id)
+      removed.push({ id: descendant.id, depth: descendant.depth, ok: true, directories: report.directories })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      ctx.logger?.warn?.(`dsh-purge-session: could not remove the subagent session "${descendant.id}": ${message}`)
+      removed.push({ id: descendant.id, depth: descendant.depth, ok: false, directories: [], error: message })
+    }
+  }
+
+  let root: PurgeReport
+  try {
+    root = await purgeOne(ctx, id)
+  } catch (error) {
+    // The root may be gone while its children were not (an earlier partial
+    // purge): the children were still real residue and are now removed, so the
+    // request succeeded. Only a family with nothing left at all is not found.
+    if (!(error instanceof SessionNotFoundError) || removed.length === 0) throw error
+    return {
+      sessionId: id,
+      directories: [],
+      checkpointRemoved: false,
+      detached: false,
+      detachedAgents: 0,
+      terminalsClosed: 0,
+      descendants: removed,
+      alreadyAbsent: true,
+    }
+  }
+  return { ...root, descendants: removed, alreadyAbsent: false }
+}
+
+/**
+ * Report what a purge would remove, without removing anything.
+ *
+ * The browser needs this before it asks for confirmation: the dialog must say
+ * that the session's subagent sessions go with it, and how many there are.
+ *
+ * @param ctx - Host context carrying the Harness services.
+ * @param id - Session identity to inspect.
+ * @returns the descendants that a purge of `id` would take.
+ */
+export async function previewPurge(ctx: DshContext, id: string): Promise<PreviewReport> {
+  if (typeof id !== 'string' || id.length === 0) {
+    throw new TypeError('preview requires a non-empty sessionId')
+  }
+  const descendants = await collectDescendants(ctx, sessionIdVariants(id))
+  return {
+    sessionId: id,
+    descendants: descendants.map((entry) => ({ id: entry.id, depth: entry.depth })),
+    total: descendants.length,
   }
 }
 
@@ -1002,10 +1299,34 @@ function createPurgeRoute(ctx: DshContext): (request: Request) => Promise<Respon
 }
 
 /**
+ * The Fetch route that answers what a purge would remove.
+ *
+ * The browser calls it before the confirmation dialog is answered, so the
+ * dialog can say that the session's subagent sessions go with it. It touches
+ * nothing: the same family walk as the purge, without the removal.
+ *
+ * @param ctx - Host context.
+ * @returns the route handler.
+ */
+function createPreviewRoute(ctx: DshContext): (request: Request) => Promise<Response> {
+  return async (request: Request): Promise<Response> => {
+    const parsed = parseRequest(request)
+    if ('error' in parsed) return json({ ok: false, error: parsed.error } satisfies PurgeAnswer, 400)
+    try {
+      return json({ ok: true, ...await previewPurge(ctx, parsed.sessionId) } satisfies PurgeAnswer, 200)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      return json({ ok: false, error: message } satisfies PurgeAnswer, 500)
+    }
+  }
+}
+
+/**
  * The services this plugin reaches through the Cordis context. `sessions`,
  * `workspaceRegistry`, `sessionPersistence`, `agents`, `terminals`,
- * `sessionProjectionCache` and `storageDomain` are read opportunistically with
- * `ctx.get`, because a profile may not mount every one of them.
+ * `sessionProjectionCache`, `subagents` and `storageDomain` are read
+ * opportunistically with `ctx.get`, because a profile may not mount every one of
+ * them.
  */
 export const inject = ['connection', 'tools']
 
@@ -1031,13 +1352,22 @@ export function apply(ctx: DshContext): void {
       }),
       'dsh-purge-session: purge route',
     )
+    ctx.effect(
+      () => connection.fetch.register({
+        path: PREVIEW_PATH,
+        methods: ['POST'],
+        requestBody: 'buffered',
+        fetch: createPreviewRoute(ctx),
+      }),
+      'dsh-purge-session: preview route',
+    )
   }
 
   const tools = ctx.get('tools') as DshToolsService | undefined
   if (tools !== undefined) {
     ctx.effect(() => tools.register({
       name: 'purge_session',
-      description: 'Permanently delete one session: its durable log, its workspace accounting, its live memory entry, and its archive or pin entries. This cannot be undone.',
+      description: 'Permanently delete one session and every subagent session it started: their durable logs, workspace accounting, live memory entries, and archive or pin entries. Descendants are removed deepest first, and one that cannot be removed is reported rather than aborting the parent. This cannot be undone.',
       parameters: {
         sessionId: {
           type: 'string',
@@ -1052,7 +1382,14 @@ export function apply(ctx: DshContext): void {
           throw new Error('purge_session requires a sessionId')
         }
         const report = await purgeSession(ctx, sessionId)
-        return `Deleted session ${report.sessionId}. Its log, workspace accounting, live entry, and registry entries were removed; this cannot be undone.`
+        const children = report.descendants.length === 0
+          ? ''
+          : ` ${report.descendants.length} subagent session(s) it started were removed with it.`
+        const failed = report.descendants.filter((entry) => !entry.ok)
+        const failure = failed.length === 0
+          ? ''
+          : ` ${failed.length} could not be removed: ${failed.map((entry) => entry.id).join(', ')}.`
+        return `Deleted session ${report.sessionId}. Its log, workspace accounting, live entry, and registry entries were removed.${children}${failure} This cannot be undone.`
       },
     }), 'dsh-purge-session: purge_session tool')
 

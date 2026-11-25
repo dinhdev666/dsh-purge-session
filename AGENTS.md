@@ -7,9 +7,10 @@ deletion order, the bundle identity, or the dialog.
 
 ## What this project is
 
-A DeepSeek Harness plugin that permanently deletes one session. The Harness
-ships **Archive** (a reversible hide that keeps the log on disk) but no permanent
-delete, so this bundle implements the deletion itself.
+A DeepSeek Harness plugin that permanently deletes one session **and every
+subagent session it started**. The Harness ships **Archive** (a reversible hide
+that keeps the log on disk) but no permanent delete, so this bundle implements
+the deletion itself.
 
 - Published at <https://github.com/dinhdev666/dsh-purge-session>, MIT licence,
   © 2026 Phạm Văn Định.
@@ -286,6 +287,59 @@ A purge removes every durable trace of the session:
 | Running work | `ctx.parallel('workspace/session-stop', { sessionId })`, plus `agent.cancel({ kind: 'disposed' })` and a bounded `whenIdle()` |
 | Terminals | `ctx.get('terminals').list(agent)` then `terminals.kill(agent, id, 'session deleted')`, before the agent entry goes |
 | Every open window | the store's `session/disposed` edge, which `dsh-api-session-controller` turns into `api-session/removed`; a session with no live entry is announced directly |
+| Subagent sessions | every descendant the session started, each purged with the full table above, deepest first |
+
+### A session is the root of a tree (the cascade)
+
+A subagent session is a session in its own right: it has its own log directory,
+its own agent entry, its own terminals and its own projection checkpoint. The
+Harness stops a subtree when work stops — `dsh-subagent/src/archive-admission.ts`
+answers `workspace/session-stop` by cancelling every running descendant with
+`cancel({ kind: 'parent' })` — but **nothing in the shipped tree deletes the
+descendant sessions**. A purge that only removed the root left every child log on
+disk, which is exactly the "I deleted the session but its agents are still
+there" report.
+
+So the purge resolves the subtree first and deletes it **deepest-first**, each
+descendant getting the same nine steps. Three sources are unioned, because each
+one alone is incomplete:
+
+| Source | Why it is needed |
+|---|---|
+| Durable headers with `origin: 'subagent'` + `parentSession` | the only source that survives a restart and knows the real parent |
+| `ctx.get('subagents').listDescendants(root)` | the live catalog, including children whose header is not readable yet |
+| `ctx.get('sessionQuery').listSessions()` and the live Session store | sessions the Host still holds that no header explains |
+
+Rules, all verified against the shipped code and the reference projects:
+
+- **A child is `origin === 'subagent' && parentSession !== undefined`.** A fork
+  records `parentSession` too, but keeps `isSeeded: true` and its own origin, so
+  the `origin` check is what keeps a fork alive. This is the same rule
+  `dsh-api-session-controller/src/client/sessions/lineage.ts` (`flattenLineage`)
+  applies, and the same one the reference delete plugins use.
+- **The walk is transitive and cycle-guarded.** `seen` is a `Set`, a child that
+  points back at its parent terminates the walk instead of looping, and depth is
+  capped at 32 so a hand-edited header cannot hang a delete.
+- **Deepest-first.** A parent is never removed while a child still points at it,
+  which keeps the lineage resolvable for anything reading it mid-purge.
+- **A descendant that cannot be removed is reported, not swallowed.** It lands in
+  `report.descendants` with `ok: false` and its error, the Host logs a warning,
+  and the client's success notice becomes the `notice.partial` variant naming the
+  count. The root is still gone; the failure is visible.
+- **An orphan is a child whose parent directory is already gone.** It is still
+  found (the header names the parent id) and still deleted with the parent id.
+  What is *not* deleted is a session nothing points at: with no reachable parent
+  there is no root to purge it from, and guessing would delete sessions the user
+  never asked about.
+- **No opt-out.** A cascade is the only correct default; a flag would let a user
+  believe a delete was complete when it was not.
+
+The dialog asks the Host first: `POST /api/dsh-purge-session/preview?sessionId=…`
+answers `{ ok, total, descendants: [{ id, depth }] }`, and the confirmation adds
+one line — "N subagent sessions started by this session will be deleted too.
+This cannot be undone." — only when `total > 0`. The preview is an improvement,
+never a precondition: if the route is missing or fails, the dialog simply shows
+no extra line and the purge still runs.
 
 ### The order is the whole fix
 
@@ -299,7 +353,9 @@ the session leaves both artifacts behind, and while the session stays resident
 `dsh-session-query`'s `listSessions()` keeps merging it into the Session list —
 which is the "it comes back after a reload" report.
 
-The purge therefore runs, in this order:
+The purge therefore runs, in this order. Before step 1 it resolves the subtree
+and stops the root's work; the descendants are then purged deepest-first, each
+one running the same nine steps, and the root runs them last:
 
 1. cancel the turn and await idle (bounded, 15 s);
 2. `archiveSession(id, { stopActivity: true })` **and** a direct
@@ -587,7 +643,9 @@ Before calling a change done:
    frame, header line `{"type":"session","version":4,...}`), add the id to a
    workspace's `sessionIds`, purge it, and check that the log directory, the
    workspace entry, the archived and pinned sets, and the projection checkpoint
-   are all gone.
+   are all gone. Repeat with a child session whose header carries
+   `origin: "subagent"` and `parentSession`, and check the child's directory is
+   gone too while a seeded fork's survives.
 5. Confirm no other session was touched: compare the session-log directory
    count and every workspace's `sessionIds` count before and after.
 
@@ -610,29 +668,33 @@ Regenerate `dist/` with `pnpm run build` before running them.
   bundle entry name equals the package name, `locale/` covers exactly the nine
   languages with the brand title, and the Vietnamese copy never says
   "phiên chat".
-- `verify-host.mjs` imports `dist/index.js` and runs `purgeSession` and
-  `sweepOrphanedCheckpoints` against a throwaway `DSH_HOME` fixture: a live
-  resident target session, a bystander in the same project, an archived session
-  with scheduled work, a session with a non-ASCII id, a header-less session
-  directory, a session whose header `cwd` disagrees with the project directory
-  it sits in, and an accounting-only phantom. Its fakes model the two shipped
-  residue sources: the fake persistence drain **deliberately re-creates the
-  target's log directory** on `session/disposed`, and the fake projection cache
-  keeps an in-memory table the sweep can inspect. It asserts the cancel/idle/
-  flush/detach order, the terminal close before the agent entry goes, the log
-  and checkpoint removals *after* that re-creation, the domain-level row drop,
-  the workspace/archive/pin/header-index detachments, the `api-session/removed`
-  behaviour (announced by the dispose for a live session, by the plugin for a
-  cold one), the orphan sweep's three guards and its dry run, the route's 400 /
-  200 already-absent / 200 ok answers, that bystanders survive, that an unknown
-  id is `SESSION_NOT_FOUND`, and the platform seams (a `~`-prefixed `DSH_HOME`
-  is not resolved against the working directory).
+- `verify-host.mjs` imports `dist/index.js` and runs `purgeSession`,
+  `previewPurge` and `sweepOrphanedCheckpoints` against a throwaway `DSH_HOME`
+  fixture. Its scenarios are the cascade (a root with a child, a grandchild, a
+  seeded fork and a bystander: the two descendants go deepest-first, the fork and
+  the bystander keep their logs, workspaces, archive/pin sets and checkpoints),
+  orphaned children whose parent directory is already gone, a hand-edited cycle
+  that must terminate, the routes and the agent tool, and the orphan sweep's
+  three guards. Its fakes model the two shipped residue sources: the fake
+  persistence drain **deliberately re-creates the target's log directory** on
+  `session/disposed`, and the fake projection cache keeps an in-memory table the
+  sweep can inspect. It asserts the cancel/idle/flush/detach order, the terminal
+  close before the agent entry goes, the log and checkpoint removals *after* that
+  re-creation, the domain-level row drop, the workspace/archive/pin/header-index
+  detachments, that descendants are detached before the root and the root is
+  stopped before its children are touched, the route's 400 / 200
+  already-absent / 200 ok answers, that a second purge is `alreadyAbsent` rather
+  than an error, that an unknown id is `SESSION_NOT_FOUND`, and the platform
+  seams (a `~`-prefixed `DSH_HOME` is not resolved against the working
+  directory).
 - `verify.js` loads `dist/client.js` through `window.__ModuleLoader__.load`, with
   a faithful copy of the shipped `defineStore`/`createSnapshotStore`, a minimal
   React, and a fake context that records registrations. It then walks the
   rendered dialog tree, presses the confirm button, and checks the label, the
-  route, the Vietnamese notice, the settle, and that the Session list is *not*
-  re-pulled. It also checks the injected CSS against the shipped token list
+  preview request, the extra descendant line and its Vietnamese wording, the
+  purge route, the Vietnamese notice (including the partial variant when a
+  descendant survives), the settle, and that the Session list is *not* re-pulled.
+  It also checks the injected CSS against the shipped token list
   (`tokens.json`, dumped from the two stylesheets) and against the host's dialog
   metrics.
 

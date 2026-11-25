@@ -37,6 +37,8 @@ window.__ModuleLoader__.load({
         const { defineStore } = require('@deepseek-ai/dsh-client-store');
         /** Exact route below `/api` that serves one purge request. */
         const PURGE_ROUTE = 'api/dsh-purge-session/purge';
+        /** Exact route below `/api` that reports what a purge would remove. */
+        const PREVIEW_ROUTE = 'api/dsh-purge-session/preview';
         /** The plugin's locale namespace. */
         const NS = 'dshPurgeSession';
         /**
@@ -62,88 +64,104 @@ window.__ModuleLoader__.load({
                 'menu.deleteSession': 'Delete session',
                 'confirm.title': 'Delete this session?',
                 'confirm.description': '“{title}” and its entire conversation history will be permanently deleted. This cannot be undone.',
+                'confirm.subagents': 'The {count} subagent session(s) it started will be deleted with it. This cannot be undone.',
                 'confirm.action': 'Delete',
                 'confirm.cancel': 'Cancel',
                 'confirm.close': 'Close',
                 'confirm.pending': 'Deleting...',
                 'notice.deleted': 'Session deleted.',
+                'notice.partial': 'Session deleted, but {count} subagent session(s) could not be removed: {message}',
                 'notice.failed': 'Could not delete the session: {message}',
             },
             zh: {
                 'menu.deleteSession': '删除会话',
                 'confirm.title': '删除此会话?',
                 'confirm.description': '“{title}”及其全部对话历史将被永久删除。此操作无法撤销。',
+                'confirm.subagents': '该会话启动的 {count} 个智能体子会话也将被一并删除。此操作无法撤销。',
                 'confirm.action': '删除',
                 'confirm.cancel': '取消',
                 'confirm.close': '关闭',
                 'confirm.pending': '正在删除...',
                 'notice.deleted': '会话已删除。',
+                'notice.partial': '会话已删除，但有 {count} 个智能体子会话无法删除：{message}',
                 'notice.failed': '无法删除该会话:{message}',
             },
             ja: {
                 'menu.deleteSession': 'セッションを削除',
                 'confirm.title': 'このセッションを削除しますか?',
                 'confirm.description': '「{title}」とその会話履歴はすべて完全に削除されます。この操作は元に戻せません。',
+                'confirm.subagents': 'このセッションが起動した {count} 件のサブエージェントセッションも一緒に削除されます。この操作は元に戻せません。',
                 'confirm.action': '削除',
                 'confirm.cancel': 'キャンセル',
                 'confirm.close': '閉じる',
                 'confirm.pending': '削除中...',
                 'notice.deleted': 'セッションを削除しました。',
+                'notice.partial': 'セッションを削除しましたが、{count} 件のサブエージェントセッションを削除できませんでした: {message}',
                 'notice.failed': 'セッションを削除できませんでした: {message}',
             },
             es: {
                 'menu.deleteSession': 'Eliminar sesión',
                 'confirm.title': '¿Eliminar esta sesión?',
                 'confirm.description': '«{title}» y todo su historial de conversación se eliminarán de forma permanente. Esto no se puede deshacer.',
+                'confirm.subagents': 'Las {count} sesiones de subagente que inició esta sesión también se eliminarán con ella. Esto no se puede deshacer.',
                 'confirm.action': 'Eliminar',
                 'confirm.cancel': 'Cancelar',
                 'confirm.close': 'Cerrar',
                 'confirm.pending': 'Eliminando...',
                 'notice.deleted': 'Sesión eliminada.',
+                'notice.partial': 'Sesión eliminada, pero no se pudieron eliminar {count} sesiones de subagente: {message}',
                 'notice.failed': 'No se pudo eliminar la sesión: {message}',
             },
             fr: {
                 'menu.deleteSession': 'Supprimer la session',
                 'confirm.title': 'Supprimer cette session ?',
                 'confirm.description': '« {title} » et l\'intégralité de son historique de conversation seront définitivement supprimés. Cette action est irréversible.',
+                'confirm.subagents': 'Les {count} sessions de sous-agent qu\'elle a lancées seront également supprimées. Cette action est irréversible.',
                 'confirm.action': 'Supprimer',
                 'confirm.cancel': 'Annuler',
                 'confirm.close': 'Fermer',
                 'confirm.pending': 'Suppression...',
                 'notice.deleted': 'Session supprimée.',
+                'notice.partial': 'Session supprimée, mais {count} sessions de sous-agent n\'ont pas pu être supprimées : {message}',
                 'notice.failed': 'Impossible de supprimer la session : {message}',
             },
             de: {
                 'menu.deleteSession': 'Sitzung löschen',
                 'confirm.title': 'Diese Sitzung löschen?',
                 'confirm.description': '„{title}“ und der gesamte Gesprächsverlauf werden endgültig gelöscht. Dies kann nicht rückgängig gemacht werden.',
+                'confirm.subagents': 'Auch die {count} Subagent-Sitzungen, die diese Sitzung gestartet hat, werden gelöscht. Dies kann nicht rückgängig gemacht werden.',
                 'confirm.action': 'Löschen',
                 'confirm.cancel': 'Abbrechen',
                 'confirm.close': 'Schließen',
                 'confirm.pending': 'Wird gelöscht...',
                 'notice.deleted': 'Sitzung gelöscht.',
+                'notice.partial': 'Sitzung gelöscht, aber {count} Subagent-Sitzungen konnten nicht gelöscht werden: {message}',
                 'notice.failed': 'Die Sitzung konnte nicht gelöscht werden: {message}',
             },
             ru: {
                 'menu.deleteSession': 'Удалить сеанс',
                 'confirm.title': 'Удалить этот сеанс?',
                 'confirm.description': '«{title}» и вся история его разговора будут удалены безвозвратно. Это действие нельзя отменить.',
+                'confirm.subagents': 'Также будут удалены {count} сеансов подчинённых агентов, которые запустил этот сеанс. Это действие нельзя отменить.',
                 'confirm.action': 'Удалить',
                 'confirm.cancel': 'Отмена',
                 'confirm.close': 'Закрыть',
                 'confirm.pending': 'Удаление...',
                 'notice.deleted': 'Сеанс удалён.',
+                'notice.partial': 'Сеанс удалён, но не удалось удалить {count} сеансов подчинённых агентов: {message}',
                 'notice.failed': 'Не удалось удалить сеанс: {message}',
             },
             pt: {
                 'menu.deleteSession': 'Excluir sessão',
                 'confirm.title': 'Excluir esta sessão?',
                 'confirm.description': '“{title}” e todo o seu histórico de conversa serão excluídos permanentemente. Isso não pode ser desfeito.',
+                'confirm.subagents': 'As {count} sessões de subagente que ela iniciou também serão excluídas. Isso não pode ser desfeito.',
                 'confirm.action': 'Excluir',
                 'confirm.cancel': 'Cancelar',
                 'confirm.close': 'Fechar',
                 'confirm.pending': 'Excluindo...',
                 'notice.deleted': 'Sessão excluída.',
+                'notice.partial': 'Sessão excluída, mas não foi possível excluir {count} sessões de subagente: {message}',
                 'notice.failed': 'Não foi possível excluir a sessão: {message}',
             },
             // Vietnamese. The Harness's own Vietnamese terminology, matching the
@@ -154,11 +172,13 @@ window.__ModuleLoader__.load({
                 'menu.deleteSession': 'Xóa phiên',
                 'confirm.title': 'Xóa phiên này?',
                 'confirm.description': '“{title}” và toàn bộ lịch sử hội thoại của phiên sẽ bị xóa vĩnh viễn. Không thể hoàn tác thao tác này.',
+                'confirm.subagents': '{count} phiên agent con do phiên này tạo ra cũng sẽ bị xóa theo. Không thể hoàn tác.',
                 'confirm.action': 'Xóa',
                 'confirm.cancel': 'Hủy',
                 'confirm.close': 'Đóng',
                 'confirm.pending': 'Đang xóa...',
                 'notice.deleted': 'Đã xóa phiên.',
+                'notice.partial': 'Đã xóa phiên, nhưng không xóa được {count} phiên agent con: {message}',
                 'notice.failed': 'Không thể xóa phiên: {message}',
             },
         };
@@ -209,6 +229,25 @@ window.__ModuleLoader__.load({
             return answer;
         }
         /**
+         * Ask the Host what a purge would take with it.
+         *
+         * The answer decides whether the dialog carries the extra warning, so a Host
+         * that does not serve the preview route (an older bundle) simply yields no
+         * count and the dialog stays as it was: the preview is an improvement, never
+         * a precondition for deleting.
+         *
+         * @param sessionId - Session identity the user is about to delete.
+         * @returns the descendant count, or `undefined` when it cannot be read.
+         */
+        async function previewSession(sessionId) {
+            const url = new URL(`${PREVIEW_ROUTE}?${new URLSearchParams({ sessionId }).toString()}`, document.baseURI);
+            const response = await fetch(url.href, { method: 'POST' });
+            const answer = await response.json().catch(() => undefined);
+            if (!response.ok || answer?.ok !== true || typeof answer.total !== 'number')
+                return undefined;
+            return answer.total;
+        }
+        /**
          * The confirmation dialog. Own markup, styled with the host theme tokens
          * only, so it follows the application's light and dark themes.
          *
@@ -218,7 +257,22 @@ window.__ModuleLoader__.load({
         function ConfirmDialog({ request, t, onSettle, notify }) {
             const [busy, setBusy] = React.useState(false);
             const [error, setError] = React.useState(null);
+            // How many subagent sessions the Host says this purge would take with it.
+            // `undefined` means "not asked, or not answered": the dialog then shows no
+            // extra line instead of guessing a number.
+            const [descendants, setDescendants] = React.useState(undefined);
             const dialogRef = React.useRef(null);
+            // Ask before the user decides: a session that started subagents takes them
+            // with it, and that belongs in the confirmation, not in the receipt.
+            React.useEffect(() => {
+                let live = true;
+                setDescendants(undefined);
+                previewSession(request.sessionId).then((total) => {
+                    if (live && total !== undefined && total > 0)
+                        setDescendants(total);
+                }, () => { });
+                return () => { live = false; };
+            }, [request.sessionId]);
             const close = React.useCallback(() => {
                 if (busy)
                     return;
@@ -268,8 +322,17 @@ window.__ModuleLoader__.load({
                 purgeSession(request.sessionId).then((answer) => {
                     setBusy(false);
                     if (answer.ok) {
+                        // The purge reports the descendants it removed; one that survived is
+                        // said out loud rather than buried in a success notice.
+                        const failed = (answer.descendants ?? []).filter((entry) => entry.ok === false);
+                        if (failed.length > 0) {
+                            const ids = failed.map((entry) => entry.id).join(', ');
+                            notify(t('notice.partial', { count: failed.length, message: ids }), false);
+                        }
+                        else {
+                            notify(t('notice.deleted'), true);
+                        }
                         onSettle();
-                        notify(t('notice.deleted'), true);
                         return;
                     }
                     const message = answer.error ?? 'the session could not be deleted';
@@ -302,7 +365,10 @@ window.__ModuleLoader__.load({
                 'aria-label': t('confirm.close'),
                 disabled: busy,
                 onClick: close,
-            }, '×')), h('p', { className: 'dsh-purge-session__description', id: 'dsh-purge-session-description' }, t('confirm.description', { title: request.displayTitle })), error === null && !busy ? null : h('div', { className: 'dsh-purge-session__body' }, busy ? h('p', { className: 'dsh-purge-session__pending', role: 'status' }, t('confirm.pending')) : null, error === null ? null : h('p', { className: 'dsh-purge-session__error', role: 'alert' }, error)), h('div', { className: 'dsh-purge-session__footer' }, h('button', {
+            }, '×')), h('p', { className: 'dsh-purge-session__description', id: 'dsh-purge-session-description' }, t('confirm.description', { title: request.displayTitle })), 
+            // Only when the Host counted descendants: a session that started no
+            // subagent says nothing extra, so the common case stays one sentence.
+            descendants === undefined ? null : h('p', { className: 'dsh-purge-session__description dsh-purge-session__descendants' }, t('confirm.subagents', { count: descendants })), error === null && !busy ? null : h('div', { className: 'dsh-purge-session__body' }, busy ? h('p', { className: 'dsh-purge-session__pending', role: 'status' }, t('confirm.pending')) : null, error === null ? null : h('p', { className: 'dsh-purge-session__error', role: 'alert' }, error)), h('div', { className: 'dsh-purge-session__footer' }, h('button', {
                 type: 'button',
                 className: 'dsh-purge-session__button',
                 disabled: busy,
@@ -430,6 +496,11 @@ window.__ModuleLoader__.load({
   line-height: 22px;
   font-weight: 400;
   color: var(--dsw-alias-label-secondary, #555);
+}
+/* The second paragraph only appears when descendants were counted, so it needs
+   the gap the first paragraph never has to make. */
+.dsh-purge-session__descendants {
+  margin-top: 8px;
 }
 .dsh-purge-session__body {
   display: flex;

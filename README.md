@@ -36,6 +36,7 @@ A purge is all-or-nothing in intent: every durable and in-memory trace goes.
 | Projection checkpoint | `<home>/storages/session_projcache/sessions/<id>.json` |
 | Running work | the turn, its subagents, its background jobs, its schedules |
 | Open terminals | every PTY the session's agent owns |
+| Subagent sessions | every session the deleted one started, at any depth, with all of the above applied to each |
 
 Every attached window then drops the row through the Host's own
 `api-session/removed` event — the same notification the Harness emits for its
@@ -48,8 +49,14 @@ action still succeeds and still clears the row.
 - It does not delete the workspace itself.
 - It does not delete the session's attachments — they are content-addressed
   objects shared with other sessions.
-- It does not delete subagent or forked child sessions. Those are sessions of
-  their own; delete each one explicitly.
+- It does not delete a **forked** session. A fork records where it branched from
+  but is a conversation of its own, so the `parentSession` link alone never
+  makes a session a child: only `origin: "subagent"` does, the same rule the
+  Harness's own lineage view applies.
+- It does not sweep up subagent sessions whose parent chain is no longer
+  recorded anywhere. A child whose parent directory is already gone *is* taken
+  with it when you purge that parent id; a child nothing points at is invisible
+  to every lookup, so it is left for you to delete by id.
 
 ## Install
 
@@ -105,20 +112,23 @@ page load picks up.
 ### Sidebar
 
 Right-click a session in the left sidebar and choose **Delete session** (in
-Vietnamese: **Xóa phiên**). A confirmation dialog names the session and warns
-that the action is permanent. Confirm to delete; Cancel or Escape to back out. A
+Vietnamese: **Xóa phiên**). A confirmation dialog names the session, warns that
+the action is permanent, and — when the session started subagent sessions — says
+how many of them go with it. Confirm to delete; Cancel or Escape to back out. A
 click on the backdrop does *not* dismiss the dialog, because the action cannot be
 undone.
 
 A session with running work is stopped first, and its pending writes are drained
 *before* the log is unlinked, so a late flush cannot re-create what the purge
-just removed.
+just removed. The same applies to every subagent session in the subtree, which
+is deleted deepest-first so a parent is never removed while a child still points
+at it.
 
 ### Agent tools
 
 | Tool | What it does |
 |---|---|
-| `purge_session` | Deletes one session by id. The same operation as the sidebar action. |
+| `purge_session` | Deletes one session by id, together with the subagent sessions it started. The same operation as the sidebar action. |
 | `sweep_orphaned_checkpoints` | Reports — and with `dryRun: false`, removes — projection checkpoints whose session no longer exists. This repairs residue left by an earlier incomplete purge. |
 
 `sweep_orphaned_checkpoints` inspects before it removes: `dryRun` defaults to
@@ -153,6 +163,13 @@ cached checkpoint through the storage domain that owns it, removes the log, give
 the dispose-time drain one bounded settle and sweeps again — and only then
 detaches the workspace accounting, so a failed removal cannot leave a
 half-deleted session stranded under “Ungrouped”.
+
+A session is the root of a tree, not a row. Before any of that, the purge walks
+the subtree the session started — from the durable `origin: "subagent"` lineage,
+from the subagent catalog, and from the sessions the Host still holds — and
+deletes it deepest-first, each descendant getting the same complete treatment.
+The dialog shows the count first, the report names each descendant, and a
+descendant that cannot be removed is reported rather than silently skipped.
 
 The full reasoning, including the traps that shaped it, is in
 [AGENTS.md](AGENTS.md).
