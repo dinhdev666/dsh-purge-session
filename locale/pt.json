@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "DSH Purge Session",
+    "description": "Adiciona uma ação de exclusão permanente para uma sessão. O item aparece no menu de contexto da sessão na barra lateral esquerda e remove o histórico de conversa da sessão, seu registro no espaço de trabalho, suas entradas de arquivamento ou fixação, seu ponto de verificação do cache de projeção e a sessão que o Host ainda mantém na memória. A ação pede confirmação antes de executar e não pode ser desfeita. Um agente também pode excluir uma sessão chamando a ferramenta purge_session."
+  }
+}

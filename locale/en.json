@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "DSH Purge Session",
+    "description": "Adds a permanent delete action for one session. The entry appears in a session's context menu in the left sidebar and removes the session's conversation history, its workspace accounting, its archive or pin entries, its cached projection checkpoint, and the session the Host still holds in memory. The action asks for confirmation first and cannot be undone. An agent can also delete a session by calling the purge_session tool."
+  }
+}

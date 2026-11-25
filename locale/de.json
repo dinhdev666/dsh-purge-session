@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "DSH Purge Session",
+    "description": "Fügt eine Aktion zum endgültigen Löschen einer Sitzung hinzu. Der Eintrag erscheint im Kontextmenü der Sitzung in der linken Seitenleiste und entfernt den Gesprächsverlauf der Sitzung, ihre Zuordnung im Arbeitsbereich, ihre Archiv- oder Anheftungseinträge, ihren zwischengespeicherten Projektions-Checkpoint sowie die Sitzung, die der Host noch im Speicher hält. Die Aktion verlangt vor der Ausführung eine Bestätigung und kann nicht rückgängig gemacht werden. Ein Agent kann eine Sitzung auch über das Werkzeug purge_session löschen."
+  }
+}

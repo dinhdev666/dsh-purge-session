@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "DSH Purge Session",
+    "description": "Añade una acción de eliminación permanente para una sesión. La entrada aparece en el menú contextual de la sesión en la barra lateral izquierda y elimina el historial de conversación de la sesión, su registro en el espacio de trabajo, sus entradas de archivo o fijado, su punto de control de caché de proyección y la sesión que el Host aún mantiene en memoria. La acción pide confirmación antes de ejecutarse y no se puede deshacer. Un agente también puede eliminar una sesión llamando a la herramienta purge_session."
+  }
+}

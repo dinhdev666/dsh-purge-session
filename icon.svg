@@ -1,0 +1,14 @@
+<svg width="36" height="36" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <path
+    d="M10 8H26C27.66 8 29 9.34 29 11V21C29 22.66 27.66 24 26 24H15.5L11 28V24H10C8.34 24 7 22.66 7 21V11C7 9.34 8.34 8 10 8Z"
+    fill="url(#purge-session-bubble)" fill-opacity="0.85" />
+  <path d="M14.6 12.6L21.4 19.4M21.4 12.6L14.6 19.4" stroke="#FFFFFF" stroke-width="2.4"
+    stroke-linecap="round" />
+  <defs>
+    <linearGradient id="purge-session-bubble" x1="18" y1="8" x2="18" y2="28"
+      gradientUnits="userSpaceOnUse">
+      <stop stop-color="#7AC2FF" />
+      <stop offset="1" stop-color="#4A65E8" />
+    </linearGradient>
+  </defs>
+</svg>

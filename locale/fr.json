@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "DSH Purge Session",
+    "description": "Ajoute une action de suppression définitive pour une session. L'entrée apparaît dans le menu contextuel de la session dans la barre latérale gauche et supprime l'historique de conversation de la session, son enregistrement dans l'espace de travail, ses entrées d'archivage ou d'épinglage, son point de contrôle du cache de projection, ainsi que la session que l'Hôte conserve encore en mémoire. L'action demande une confirmation avant d'agir et est irréversible. Un agent peut également supprimer une session en appelant l'outil purge_session."
+  }
+}

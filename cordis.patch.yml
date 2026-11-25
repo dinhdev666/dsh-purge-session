@@ -1,0 +1,7 @@
+- insert:
+    - id: dsh-purge-session
+      # The bundle entry name is the module specifier the Loader resolves inside
+      # the profile, and the key the Plugin Manager addresses the row by, so it
+      # must equal the package name: a `link:`/git install puts the package at
+      # `<profile>/node_modules/@dinhdev666/dsh-purge-session`.
+      name: '@dinhdev666/dsh-purge-session'

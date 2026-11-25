@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "DSH Purge Session",
+    "description": "Thêm thao tác xóa vĩnh viễn cho một phiên. Mục này xuất hiện trong menu ngữ cảnh của phiên ở thanh bên trái và gỡ bỏ nhật ký hội thoại của phiên, thông tin trong không gian làm việc, các mục lưu trữ hoặc ghim, bản sao lưu đệm và cả phiên đang mở trong bộ nhớ. Thao tác sẽ yêu cầu xác nhận trước và không thể hoàn tác. Một agent cũng có thể xóa phiên bằng cách gọi công cụ purge_session."
+  }
+}

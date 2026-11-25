@@ -1,0 +1,585 @@
+"use strict";
+/**
+ * DSH Purge Session — browser half.
+ *
+ * Adds a "Delete session" action to a Session's context menu in the left
+ * sidebar. The action asks for confirmation and then calls the Host route this
+ * bundle registers.
+ *
+ * The bundle imports no DeepSeek Harness package: a profile-installed bundle
+ * cannot resolve `@deepseek-ai/*`. React and the store helper come from the
+ * browser's module table, whose seeded entries need no manifest declaration.
+ *
+ * This file must compile to a CLASSIC SCRIPT: `dsh-client-modules` serves every
+ * plugin client bundle as one concatenated script (`buildComboScript`), so a
+ * top-level `import` or `export` would not be a module boundary — it would be a
+ * syntax error in the middle of the combined bundle. TypeScript enforces that
+ * here: with no import/export statement, `moduleDetection: auto` classifies
+ * this file as a script and emits it unchanged in shape.
+ *
+ * The action is contributed through `ctx.contextMenus.register()`, the same
+ * service the built-in Session actions use. That path renders the item with the
+ * host's own MenuItemButton — the host's font size, spacing, icon slot and
+ * danger treatment — instead of a hand-rolled button. The action reuses the
+ * shipped `workspace.delete` icon key, so the glyph is the host's own trash
+ * icon and no new icon registration is needed.
+ *
+ * The confirmation lives in the frame-wide `shell.overlay` layer, NOT inside the
+ * menu. The shared menu surface is an isolated stacking context and the menu
+ * unmounts its rows when it closes, so a dialog rendered inside a menu row
+ * could neither escape the menu's stacking context nor outlive the menu.
+ */
+window.__ModuleLoader__.load({
+    id: '@dinhdev666/dsh-purge-session',
+    factory(require) {
+        const React = require('react');
+        const h = React.createElement;
+        const { defineStore } = require('@deepseek-ai/dsh-client-store');
+        /** Exact route below `/api` that serves one purge request. */
+        const PURGE_ROUTE = 'api/dsh-purge-session/purge';
+        /** The plugin's locale namespace. */
+        const NS = 'dshPurgeSession';
+        /**
+         * The icon key the host already registers for a delete action
+         * (`@deepseek-ai/dsh-client-ui-workspace` registers it as the trash glyph).
+         * Reusing it keeps the glyph identical to the host's own delete item.
+         */
+        const ICON_KEY = 'workspace.delete';
+        /**
+         * The dictionaries. Every language the Harness ships — `zh`, `en`, `ja`,
+         * `es`, `fr`, `de`, `ru`, `pt` — plus `vi` from the community Vietnamese
+         * pack, mirroring `dsh-client-ui-workspace`'s own `locale.register(NS,
+         * {zh,en,ja,es,fr,de,ru,pt})` set.
+         *
+         * The wording follows the Harness's own terms for the same operations, so
+         * the menu reads as part of the product. Verified against the shipped
+         * ui-workspace dictionary: session is 会话 / session / セッション / sesión /
+         * session / Sitzung / сеанс / sessão / phiên, and the `{title}` placeholder
+         * is kept exactly as the host's own confirm dialogs use it.
+         */
+        const DICTIONARIES = {
+            en: {
+                'menu.deleteSession': 'Delete session',
+                'confirm.title': 'Delete this session?',
+                'confirm.description': '“{title}” and its entire conversation history will be permanently deleted. This cannot be undone.',
+                'confirm.action': 'Delete',
+                'confirm.cancel': 'Cancel',
+                'confirm.close': 'Close',
+                'confirm.pending': 'Deleting...',
+                'notice.deleted': 'Session deleted.',
+                'notice.failed': 'Could not delete the session: {message}',
+            },
+            zh: {
+                'menu.deleteSession': '删除会话',
+                'confirm.title': '删除此会话?',
+                'confirm.description': '“{title}”及其全部对话历史将被永久删除。此操作无法撤销。',
+                'confirm.action': '删除',
+                'confirm.cancel': '取消',
+                'confirm.close': '关闭',
+                'confirm.pending': '正在删除...',
+                'notice.deleted': '会话已删除。',
+                'notice.failed': '无法删除该会话:{message}',
+            },
+            ja: {
+                'menu.deleteSession': 'セッションを削除',
+                'confirm.title': 'このセッションを削除しますか?',
+                'confirm.description': '「{title}」とその会話履歴はすべて完全に削除されます。この操作は元に戻せません。',
+                'confirm.action': '削除',
+                'confirm.cancel': 'キャンセル',
+                'confirm.close': '閉じる',
+                'confirm.pending': '削除中...',
+                'notice.deleted': 'セッションを削除しました。',
+                'notice.failed': 'セッションを削除できませんでした: {message}',
+            },
+            es: {
+                'menu.deleteSession': 'Eliminar sesión',
+                'confirm.title': '¿Eliminar esta sesión?',
+                'confirm.description': '«{title}» y todo su historial de conversación se eliminarán de forma permanente. Esto no se puede deshacer.',
+                'confirm.action': 'Eliminar',
+                'confirm.cancel': 'Cancelar',
+                'confirm.close': 'Cerrar',
+                'confirm.pending': 'Eliminando...',
+                'notice.deleted': 'Sesión eliminada.',
+                'notice.failed': 'No se pudo eliminar la sesión: {message}',
+            },
+            fr: {
+                'menu.deleteSession': 'Supprimer la session',
+                'confirm.title': 'Supprimer cette session ?',
+                'confirm.description': '« {title} » et l\'intégralité de son historique de conversation seront définitivement supprimés. Cette action est irréversible.',
+                'confirm.action': 'Supprimer',
+                'confirm.cancel': 'Annuler',
+                'confirm.close': 'Fermer',
+                'confirm.pending': 'Suppression...',
+                'notice.deleted': 'Session supprimée.',
+                'notice.failed': 'Impossible de supprimer la session : {message}',
+            },
+            de: {
+                'menu.deleteSession': 'Sitzung löschen',
+                'confirm.title': 'Diese Sitzung löschen?',
+                'confirm.description': '„{title}“ und der gesamte Gesprächsverlauf werden endgültig gelöscht. Dies kann nicht rückgängig gemacht werden.',
+                'confirm.action': 'Löschen',
+                'confirm.cancel': 'Abbrechen',
+                'confirm.close': 'Schließen',
+                'confirm.pending': 'Wird gelöscht...',
+                'notice.deleted': 'Sitzung gelöscht.',
+                'notice.failed': 'Die Sitzung konnte nicht gelöscht werden: {message}',
+            },
+            ru: {
+                'menu.deleteSession': 'Удалить сеанс',
+                'confirm.title': 'Удалить этот сеанс?',
+                'confirm.description': '«{title}» и вся история его разговора будут удалены безвозвратно. Это действие нельзя отменить.',
+                'confirm.action': 'Удалить',
+                'confirm.cancel': 'Отмена',
+                'confirm.close': 'Закрыть',
+                'confirm.pending': 'Удаление...',
+                'notice.deleted': 'Сеанс удалён.',
+                'notice.failed': 'Не удалось удалить сеанс: {message}',
+            },
+            pt: {
+                'menu.deleteSession': 'Excluir sessão',
+                'confirm.title': 'Excluir esta sessão?',
+                'confirm.description': '“{title}” e todo o seu histórico de conversa serão excluídos permanentemente. Isso não pode ser desfeito.',
+                'confirm.action': 'Excluir',
+                'confirm.cancel': 'Cancelar',
+                'confirm.close': 'Fechar',
+                'confirm.pending': 'Excluindo...',
+                'notice.deleted': 'Sessão excluída.',
+                'notice.failed': 'Não foi possível excluir a sessão: {message}',
+            },
+            // Vietnamese. The Harness's own Vietnamese terminology, matching the
+            // community `@dinhdev666/dsh-vi-pack`: a session is a "phiên" (never
+            // "phiên chat"), archiving is "Lưu trữ phiên", and a confirmation dialog
+            // pairs "Xóa" with "Hủy".
+            vi: {
+                'menu.deleteSession': 'Xóa phiên',
+                'confirm.title': 'Xóa phiên này?',
+                'confirm.description': '“{title}” và toàn bộ lịch sử hội thoại của phiên sẽ bị xóa vĩnh viễn. Không thể hoàn tác thao tác này.',
+                'confirm.action': 'Xóa',
+                'confirm.cancel': 'Hủy',
+                'confirm.close': 'Đóng',
+                'confirm.pending': 'Đang xóa...',
+                'notice.deleted': 'Đã xóa phiên.',
+                'notice.failed': 'Không thể xóa phiên: {message}',
+            },
+        };
+        /**
+         * The pending-confirmation store definition. The menu action raises a
+         * request; the overlay surface consumes it. Both read the same instance.
+         *
+         * `defineStore` returns a HANDLE — `{ spec, create }` — not live state: the
+         * actions live on the instance that `create()` returns. Reaching for
+         * `handle.actions` throws, and since a menu action's `run` is invoked by the
+         * shared registry, that throw is swallowed into the generic "could not
+         * complete the action" notice and nothing else happens. The caller must
+         * therefore hold an instance (see `apply`) and share exactly that one.
+         *
+         * The state is a plain object rather than `null`: a store action mutates
+         * the draft it is handed, so the draft must be an object.
+         *
+         * @returns the store handle.
+         */
+        function createPurgeRequestStore() {
+            return defineStore({
+                init: () => ({ sessionId: undefined, displayTitle: undefined }),
+                actions: {
+                    request: (draft, value) => {
+                        draft.sessionId = value.sessionId;
+                        draft.displayTitle = value.displayTitle;
+                    },
+                    settle: (draft) => {
+                        draft.sessionId = undefined;
+                        draft.displayTitle = undefined;
+                    },
+                },
+            });
+        }
+        /**
+         * Ask the Host to delete one session.
+         *
+         * @param sessionId - Session identity to remove.
+         * @returns the Host's JSON answer.
+         */
+        async function purgeSession(sessionId) {
+            const url = new URL(`${PURGE_ROUTE}?${new URLSearchParams({ sessionId }).toString()}`, document.baseURI);
+            const response = await fetch(url.href, { method: 'POST' });
+            const answer = await response.json().catch(() => ({ ok: false, error: `HTTP ${response.status}` }));
+            if (!response.ok && answer.ok !== false) {
+                return { ok: false, error: `HTTP ${response.status}` };
+            }
+            return answer;
+        }
+        /**
+         * The confirmation dialog. Own markup, styled with the host theme tokens
+         * only, so it follows the application's light and dark themes.
+         *
+         * @param props - the pending request, the settlement callback, the locale seat, and the notice channel.
+         * @returns the dialog element, or nothing while no request is pending.
+         */
+        function ConfirmDialog({ request, t, onSettle, notify }) {
+            const [busy, setBusy] = React.useState(false);
+            const [error, setError] = React.useState(null);
+            const dialogRef = React.useRef(null);
+            const close = React.useCallback(() => {
+                if (busy)
+                    return;
+                onSettle();
+            }, [busy, onSettle]);
+            // Escape closes the dialog, as it does for every other host dialog.
+            React.useEffect(() => {
+                const onKeyDown = (event) => {
+                    if (event.key === 'Escape')
+                        close();
+                };
+                document.addEventListener('keydown', onKeyDown);
+                return () => { document.removeEventListener('keydown', onKeyDown); };
+            }, [close]);
+            // Move focus into the dialog so the keyboard reaches its controls, and
+            // keep Tab inside it while it is open.
+            React.useEffect(() => {
+                const root = dialogRef.current;
+                if (root === null)
+                    return;
+                const first = root.querySelector('button:not([disabled])');
+                if (first !== null)
+                    first.focus();
+                const onKeyDown = (event) => {
+                    if (event.key !== 'Tab')
+                        return;
+                    const focusable = [...root.querySelectorAll('button:not([disabled])')];
+                    if (focusable.length === 0)
+                        return;
+                    const first = focusable[0];
+                    const last = focusable[focusable.length - 1];
+                    if (event.shiftKey && document.activeElement === first) {
+                        event.preventDefault();
+                        last.focus();
+                    }
+                    else if (!event.shiftKey && document.activeElement === last) {
+                        event.preventDefault();
+                        first.focus();
+                    }
+                };
+                root.addEventListener('keydown', onKeyDown);
+                return () => { root.removeEventListener('keydown', onKeyDown); };
+            }, []);
+            const confirm = () => {
+                setBusy(true);
+                setError(null);
+                purgeSession(request.sessionId).then((answer) => {
+                    setBusy(false);
+                    if (answer.ok) {
+                        onSettle();
+                        notify(t('notice.deleted'), true);
+                        return;
+                    }
+                    const message = answer.error ?? 'the session could not be deleted';
+                    setError(message);
+                    notify(t('notice.failed', { message }), false);
+                }, (reason) => {
+                    setBusy(false);
+                    const message = reason instanceof Error ? reason.message : String(reason);
+                    setError(message);
+                    notify(t('notice.failed', { message }), false);
+                });
+            };
+            return h('div', {
+                className: 'dsh-purge-session__root',
+                // Clicking the backdrop does NOT dismiss the dialog: the action is
+                // irreversible, so an accidental click outside must not read as a
+                // decision. The Cancel button and Escape both close it.
+                onClick: (event) => { event.stopPropagation(); },
+            }, h('div', { className: 'dsh-purge-session__mask', 'aria-hidden': 'true' }), h('div', {
+                ref: dialogRef,
+                className: 'dsh-purge-session__dialog',
+                role: 'dialog',
+                'aria-modal': 'true',
+                'aria-labelledby': 'dsh-purge-session-title',
+                'aria-describedby': 'dsh-purge-session-description',
+                onClick: (event) => { event.stopPropagation(); },
+            }, h('div', { className: 'dsh-purge-session__header' }, h('h2', { className: 'dsh-purge-session__title', id: 'dsh-purge-session-title' }, t('confirm.title')), h('button', {
+                type: 'button',
+                className: 'dsh-purge-session__close',
+                'aria-label': t('confirm.close'),
+                disabled: busy,
+                onClick: close,
+            }, '×')), h('p', { className: 'dsh-purge-session__description', id: 'dsh-purge-session-description' }, t('confirm.description', { title: request.displayTitle })), error === null && !busy ? null : h('div', { className: 'dsh-purge-session__body' }, busy ? h('p', { className: 'dsh-purge-session__pending', role: 'status' }, t('confirm.pending')) : null, error === null ? null : h('p', { className: 'dsh-purge-session__error', role: 'alert' }, error)), h('div', { className: 'dsh-purge-session__footer' }, h('button', {
+                type: 'button',
+                className: 'dsh-purge-session__button',
+                disabled: busy,
+                onClick: close,
+            }, t('confirm.cancel')), h('button', {
+                type: 'button',
+                className: 'dsh-purge-session__button dsh-purge-session__button--danger',
+                disabled: busy,
+                onClick: confirm,
+            }, t('confirm.action')))));
+        }
+        /**
+         * The plugin's own styles, injected once and removed when the plugin unloads.
+         *
+         * Every metric and colour here is copied from the shipped dialog and button
+         * rules the Harness itself renders for its confirmation dialogs
+         * (`dsh-web-frontend/dist/assets/index-CSAdOBx6.css`: the `Modal` module and
+         * its `Button` module), so this dialog sits beside them unchanged in both
+         * themes:
+         *
+         * - no `--dsw-alias-bg-overlay` token exists in the shipped theme, so a
+         *   dialog painted with it fell back to white and stayed white in dark mode;
+         *   the surface is `--dsw-alias-bg-layer-2` with `--dsw-radius-panel`;
+         * - the mask is `--dsw-alias-bg-mask-1` over `--dsw-mask-blur`;
+         * - the header is 22px/14px/12px/24px padding with a 16px/24px title, the
+         *   description 14px/22px in `label-secondary`, the body 12px/18px;
+         * - the buttons are the host's 36px outline buttons with a 72px minimum
+         *   width, and the destructive one takes `state-error-primary` only while it
+         *   is enabled, exactly like the built-in Workspace delete dialog.
+         */
+        const STYLE = `
+.dsh-purge-session__root {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: max(24px, var(--dsh-frame-overlay-top, 24px)) 24px;
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+}
+.dsh-purge-session__mask {
+  position: absolute;
+  inset: var(--dsh-frame-chrome-top, 0px) 0 0;
+  backdrop-filter: var(--dsw-mask-blur, blur(2px));
+}
+.dsh-purge-session__mask::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--dsw-alias-bg-mask-1, rgba(0, 0, 0, 0.24));
+  animation: dsh-purge-session-enter var(--ds-transition-duration, 150ms) var(--ds-ease-in-out, ease-in-out);
+}
+.dsh-purge-session__dialog {
+  box-sizing: border-box;
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  width: min(440px, 100%);
+  max-height: 100%;
+  overflow: hidden;
+  padding: 0 0 24px;
+  border: 0;
+  border-radius: var(--dsw-radius-panel, 16px);
+  background: var(--dsw-alias-bg-layer-2, #fff);
+  color: var(--dsw-alias-label-primary, #111);
+  box-shadow: var(--dsw-elevation-prominent, 0 8px 24px rgba(0, 0, 0, 0.18));
+  animation: dsh-purge-session-enter var(--ds-transition-duration, 150ms) var(--ds-ease-in-out, ease-in-out);
+}
+@supports (height: 100dvh) {
+  .dsh-purge-session__dialog {
+    max-height: calc(100dvh - 48px);
+  }
+}
+.dsh-purge-session__dialog:focus {
+  outline: none;
+}
+.dsh-purge-session__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 22px 14px 12px 24px;
+}
+.dsh-purge-session__title {
+  margin: 0;
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary, #111);
+}
+.dsh-purge-session__close {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: var(--dsw-radius-sm, 8px);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary, #555);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+.dsh-purge-session__close:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover, rgba(0, 0, 0, 0.06));
+}
+.dsh-purge-session__close:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.dsh-purge-session__close:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, #4a65e8));
+  outline-offset: 2px;
+}
+.dsh-purge-session__description {
+  margin: 0;
+  padding: 0 24px;
+  font-size: 14px;
+  line-height: 22px;
+  font-weight: 400;
+  color: var(--dsw-alias-label-secondary, #555);
+}
+.dsh-purge-session__body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 0 24px;
+}
+.dsh-purge-session__error {
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-state-error-primary, #d92d20);
+  overflow-wrap: anywhere;
+}
+.dsh-purge-session__pending {
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary, #555);
+}
+.dsh-purge-session__footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 0 24px;
+}
+.dsh-purge-session__button {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 36px;
+  min-width: 72px;
+  padding: 0 14px;
+  border: none;
+  border-radius: var(--dsw-radius-md, 12px);
+  background: transparent;
+  color: var(--dsw-alias-label-primary, #111);
+  font-size: 14px;
+  line-height: 22px;
+  cursor: pointer;
+  box-shadow: inset 0 0 0 var(--dsh-hairline-width, 0.5px) var(--dsh-button-outline-color, var(--dsw-alias-border-l3, rgba(0, 0, 0, 0.12)));
+}
+.dsh-purge-session__button:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover, rgba(0, 0, 0, 0.06));
+}
+.dsh-purge-session__button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.dsh-purge-session__button:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, #4a65e8));
+  outline-offset: 2px;
+}
+.dsh-purge-session__button--danger:not(:disabled) {
+  color: var(--dsw-alias-state-error-primary, #d92d20);
+}
+.dsh-purge-session__button--danger:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover-danger, rgba(217, 45, 32, 0.1));
+}
+@keyframes dsh-purge-session-enter {
+  0% {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dsh-purge-session__mask::after,
+  .dsh-purge-session__dialog {
+    animation: none;
+  }
+}
+`;
+        return {
+            inject: ['slots', 'locale', 'contextMenus'],
+            apply(ctx) {
+                // The pending confirmation, shared by the menu action that raises it
+                // and the overlay surface that renders it. The plugin owns one
+                // instance, and the slot registration is pointed at that same instance
+                // by overriding the handle's `create`: otherwise the overlay would
+                // mount a second, permanently empty store and no dialog would appear.
+                const request = createPurgeRequestStore();
+                const instance = request.create();
+                const shared = { ...request, create: () => instance };
+                const t = ctx.locale.bind(NS);
+                // This window's Session list learns about a purge from the Host, not
+                // from here: the Host emits `api-session/removed`, one of the forwarded
+                // Remote events, and the client's Session manager applies it by
+                // removing the row (`handleSessionRemoved` -> `recordMutation`
+                // `{ kind: 'remove' }`). Do NOT "also" pull the list afterwards
+                // (`sessions.refresh()`): the Host's list is the union of durable logs
+                // and the sessions it still holds resident (`session-query`'s
+                // `listSessions`), so a pull would put back the row of a session the
+                // app still has open in memory — the exact "it only moved to Ungrouped"
+                // symptom, recreated by the fix.
+                // One style element, owned by this plugin and removed when it unloads.
+                const style = document.createElement('style');
+                style.setAttribute('data-plugin', '@dinhdev666/dsh-purge-session');
+                style.textContent = STYLE;
+                ctx.effect(() => {
+                    document.head.append(style);
+                    return () => { style.remove(); };
+                }, 'dsh-purge-session: styles');
+                // The dictionaries for this plugin's namespace. The locale service falls
+                // back to English for a key another locale does not translate.
+                ctx.effect(() => ctx.locale.register(NS, DICTIONARIES), 'dsh-purge-session: dictionaries');
+                // The Session menu action. It goes through the shared context-menu
+                // service, so the host renders it with its own item styling — the same
+                // font size, spacing, icon slot and danger colour as the built-in
+                // Session actions.
+                ctx.effect(() => ctx.contextMenus.register({
+                    id: 'session.delete',
+                    target: 'session',
+                    order: 550,
+                    resolve: ({ sessionId, displayTitle }) => [{
+                            id: 'delete',
+                            label: t('menu.deleteSession'),
+                            icon: { key: ICON_KEY },
+                            danger: true,
+                            separatorBefore: true,
+                            run: () => { instance.actions.request({ sessionId, displayTitle }); },
+                        }],
+                }), 'dsh-purge-session: delete session menu action');
+                // The confirmation dialog, in the frame-wide overlay layer so it
+                // outlives the row menu that raised it.
+                ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+                    name: 'shell.overlay',
+                    id: 'dsh-purge-session.confirm',
+                    locale: NS,
+                    store: shared,
+                    inject: () => ({
+                        notify: (text, success) => { ctx.contextMenus.notify(text, success); },
+                    }),
+                }, (props) => {
+                    const pending = props.useStore((state) => state);
+                    if (pending === null || pending === undefined || pending.sessionId === undefined)
+                        return null;
+                    return h(ConfirmDialog, {
+                        request: { sessionId: pending.sessionId, displayTitle: pending.displayTitle ?? pending.sessionId },
+                        t: props.t,
+                        notify: props.notify,
+                        onSettle: () => { instance.actions.settle(); },
+                    });
+                }));
+            },
+        };
+    },
+});
