@@ -1,0 +1,18 @@
+# Normalize every text file to LF in the repository AND in the working tree.
+#
+# dist/ is committed, and `tsc` always emits LF. A machine with
+# core.autocrlf=true would otherwise check dist/ out as CRLF, so a contributor
+# following CONTRIBUTING.md's "rebuild and commit dist/ in the same commit" rule
+# would see a spurious whole-file diff after every build. Pinning eol=lf makes
+# the build output byte-identical to the committed artifact on every platform.
+* text=auto eol=lf
+
+# Windows scripts are the exception: PowerShell 5.1 reads a UTF-8 .ps1 with LF
+# and no BOM unreliably, so keep this one CRLF.
+*.ps1 text eol=crlf
+
+# Binary or opaque-by-design files.
+*.png binary
+*.jpg binary
+*.svg text eol=lf
+*.zstd binary

@@ -1,0 +1,10 @@
+node_modules/
+__pycache__/
+*.pyc
+*.log
+.DS_Store
+Thumbs.db
+
+# Third-party reference checkouts used while developing; not part of the plugin
+# and not redistributable from this repository.
+refers/
