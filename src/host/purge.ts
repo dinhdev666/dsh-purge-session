@@ -47,7 +47,7 @@
  */
 
 import { deleteProjectionCheckpoint, deleteSessionLog, sessionLogCandidates, sweepSessionLog } from './artifacts.js'
-import { errorMessage, SessionNotFoundError } from './errors.js'
+import { errorMessage, SessionNotFoundError, warn } from './errors.js'
 import { collectDescendants } from './lineage.js'
 import { sessionIdVariants } from './paths.js'
 import type { DescendantPurge, PreviewReport, PurgeReport } from './report.js'
@@ -194,7 +194,7 @@ async function closeTerminals(ctx: DshContext, variants: string[]): Promise<numb
         await bounded(terminals.kill(owner, terminalId, 'session deleted'), IDLE_TIMEOUT_MS)
         closed += 1
       } catch (error) {
-        ctx.logger?.warn?.(`dsh-purge-session: could not close terminal "${terminalId}": ${errorMessage(error)}`)
+        warn(ctx, `could not close terminal "${terminalId}"`, error)
       }
     }
   }
@@ -228,7 +228,7 @@ function detachLiveAgents(ctx: DshContext, variants: string[]): number {
       else store.delete(variant)
       detached += 1
     } catch (error) {
-      ctx.logger?.warn?.(`dsh-purge-session: could not detach the live agent "${variant}": ${errorMessage(error)}`)
+      warn(ctx, `could not detach the live agent "${variant}"`, error)
     }
   }
   return detached
@@ -274,7 +274,7 @@ async function detachLiveSession(ctx: DshContext, variants: string[]): Promise<b
       return true
     }
   } catch (error) {
-    ctx.logger?.warn?.(`dsh-purge-session: could not detach the live session: ${errorMessage(error)}`)
+    warn(ctx, 'could not detach the live session', error)
   }
   return false
 }
@@ -293,7 +293,7 @@ async function detachFromWorkspaces(ctx: DshContext, variants: string[]): Promis
         await workspace.detachSession(variant)
         detached += 1
       } catch (error) {
-        ctx.logger?.warn?.(`dsh-purge-session: could not detach session "${variant}" from workspace "${workspace.id}": ${errorMessage(error)}`)
+        warn(ctx, `could not detach session "${variant}" from workspace "${workspace.id}"`, error)
       }
     }
   }
@@ -347,7 +347,7 @@ function announceRemoval(ctx: DshContext, id: string): void {
   try {
     ctx.emit?.('api-session/removed', id)
   } catch (error) {
-    ctx.logger?.warn?.(`dsh-purge-session: could not announce removal of "${id}": ${errorMessage(error)}`)
+    warn(ctx, `could not announce removal of "${id}"`, error)
   }
 }
 
@@ -454,7 +454,7 @@ export async function purgeSession(ctx: DshContext, id: string): Promise<PurgeRe
       removed.push({ id: descendant.id, depth: descendant.depth, ok: true, directories: report.directories })
     } catch (error) {
       const message = errorMessage(error)
-      ctx.logger?.warn?.(`dsh-purge-session: could not remove the subagent session "${descendant.id}": ${message}`)
+      warn(ctx, `could not remove the subagent session "${descendant.id}"`, error)
       removed.push({ id: descendant.id, depth: descendant.depth, ok: false, directories: [], error: message })
     }
   }
