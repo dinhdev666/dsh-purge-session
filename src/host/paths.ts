@@ -55,6 +55,18 @@ export function dshHome(...segments: string[]): string {
 }
 
 /**
+ * Whether one code unit survives both encodings unchanged.
+ *
+ * `encodeSegment` and `projectKey` are the two halves of the shipped backend's
+ * naming, and they agree on the readable set: `[A-Za-z0-9._-]`, plus the rule
+ * that `~` itself is never readable (it introduces an escape). Holding the
+ * predicate once is what keeps the two derivations from drifting apart.
+ */
+function isReadable(ch: string): boolean {
+  return ch !== '~' && /^[A-Za-z0-9._-]$/.test(ch)
+}
+
+/**
  * Encode one path segment the way the shipped JSONL backend does: every code
  * unit outside `[A-Za-z0-9._-]` becomes `~XXXX` (uppercase hex, four digits).
  * The escape is injective, so the mapping round-trips; `.` and `..` are
@@ -67,7 +79,7 @@ export function encodeSegment(raw: string): string {
   let out = ''
   for (let i = 0; i < raw.length; i++) {
     const ch = raw[i] as string
-    if (ch !== '~' && /^[A-Za-z0-9._-]$/.test(ch)) {
+    if (isReadable(ch)) {
       out += ch
       continue
     }
@@ -101,7 +113,7 @@ export function projectKey(cwd: string): string {
     if (ch === '/' || ch === '\\' || ch === ':') {
       if (!separatorRun) readable += '-'
       separatorRun = true
-    } else if (ch !== '~' && /^[A-Za-z0-9._-]$/.test(ch)) {
+    } else if (isReadable(ch)) {
       readable += ch
       separatorRun = false
     } else {
@@ -154,16 +166,30 @@ export function projectionRoot(): string {
   return dshHome('storages', 'session_projcache', 'sessions')
 }
 
-/** The human-navigable project directories under the sessions root. */
-export async function listProjectDirectories(root: string): Promise<string[]> {
+/**
+ * The sub-directories of one directory, as absolute paths.
+ *
+ * An unreadable directory answers `[]` rather than throwing: every caller uses
+ * this to enumerate candidates, and a profile that never wrote the directory is
+ * not a failure. The caller decides what an empty listing means.
+ *
+ * @param dir - absolute directory to enumerate.
+ * @returns the directory entries, in directory order.
+ */
+export async function listDirectories(dir: string): Promise<string[]> {
   try {
-    const entries = await readdir(root, { withFileTypes: true })
-    return entries.filter((entry) => entry.isDirectory()).map((entry) => join(root, entry.name))
+    const entries = await readdir(dir, { withFileTypes: true })
+    return entries.filter((entry) => entry.isDirectory()).map((entry) => join(dir, entry.name))
   } catch {
-    // An absent root means no sessions at all; every other I/O fault surfaces
-    // from the deletion attempt below instead of being swallowed here.
     return []
   }
+}
+
+/** The human-navigable project directories under the sessions root. */
+export async function listProjectDirectories(root: string): Promise<string[]> {
+  // An absent root means no sessions at all; every other I/O fault surfaces
+  // from the deletion attempt below instead of being swallowed here.
+  return listDirectories(root)
 }
 
 /** One JSON document found in a storage directory. */

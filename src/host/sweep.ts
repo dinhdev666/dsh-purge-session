@@ -11,11 +11,12 @@
  * true.
  */
 
-import { readdir, rm } from 'node:fs/promises'
+import { rm } from 'node:fs/promises'
+import { basename } from 'node:path'
 import { headerOf } from './lineage.js'
-import { decodeSegment, dshHome, encodeSegment, listJsonDocuments, listProjectDirectories, projectionRoot, sessionIdVariants } from './paths.js'
+import { decodeSegment, dshHome, encodeSegment, listDirectories, listJsonDocuments, listProjectDirectories, projectionRoot, sessionIdVariants } from './paths.js'
 import { projectionCacheService, sessionPersistenceService, sessionsService } from './services.js'
-import { errorMessage } from './errors.js'
+import { warn } from './errors.js'
 import type { OrphanSweepReport } from './report.js'
 
 /**
@@ -28,15 +29,7 @@ import type { OrphanSweepReport } from './report.js'
 async function knownSessionSegments(ctx: DshContext): Promise<Set<string>> {
   const found = new Set<string>()
   for (const project of await listProjectDirectories(dshHome('sessions'))) {
-    let entries
-    try {
-      entries = await readdir(project, { withFileTypes: true })
-    } catch {
-      continue
-    }
-    for (const entry of entries) {
-      if (entry.isDirectory()) found.add(entry.name)
-    }
+    for (const directory of await listDirectories(project)) found.add(basename(directory))
   }
   // A persistence backend that lists without touching this layout is a second
   // witness; an unreachable one simply adds nothing.
@@ -106,7 +99,7 @@ export async function sweepOrphanedCheckpoints(
       await rm(file, { force: true })
       removed.push(id)
     } catch (error) {
-      ctx.logger?.warn?.(`dsh-purge-session: could not remove the orphaned checkpoint "${id}": ${errorMessage(error)}`)
+      warn(ctx, `could not remove the orphaned checkpoint "${id}"`, error)
     }
   }
   return { orphans, removed, kept, dryRun }

@@ -729,14 +729,20 @@ window.__ModuleLoader__.load({
   line-height: 1;
   cursor: pointer;
 }
-.dsh-purge-session__close:hover:not(:disabled) {
+/* The close button and the footer buttons are the same control at two sizes, so
+   their interaction states are declared once for both. The destructive hover
+   below overrides the shared one, exactly as it did when they were separate. */
+.dsh-purge-session__close:hover:not(:disabled),
+.dsh-purge-session__button:hover:not(:disabled) {
   background: var(--dsw-alias-interactive-bg-hover, rgba(0, 0, 0, 0.06));
 }
-.dsh-purge-session__close:disabled {
+.dsh-purge-session__close:disabled,
+.dsh-purge-session__button:disabled {
   opacity: 0.4;
   cursor: not-allowed;
 }
-.dsh-purge-session__close:focus-visible {
+.dsh-purge-session__close:focus-visible,
+.dsh-purge-session__button:focus-visible {
   outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, #4a65e8));
   outline-offset: 2px;
 }
@@ -827,17 +833,6 @@ window.__ModuleLoader__.load({
   line-height: 22px;
   cursor: pointer;
   box-shadow: inset 0 0 0 var(--dsh-hairline-width, 0.5px) var(--dsh-button-outline-color, var(--dsw-alias-border-l3, rgba(0, 0, 0, 0.12)));
-}
-.dsh-purge-session__button:hover:not(:disabled) {
-  background: var(--dsw-alias-interactive-bg-hover, rgba(0, 0, 0, 0.06));
-}
-.dsh-purge-session__button:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-.dsh-purge-session__button:focus-visible {
-  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, #4a65e8));
-  outline-offset: 2px;
 }
 .dsh-purge-session__button--danger:not(:disabled) {
   color: var(--dsw-alias-state-error-primary, #d92d20);

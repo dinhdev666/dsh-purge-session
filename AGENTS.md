@@ -20,7 +20,7 @@ the deletion itself.
 | Path | What it is |
 |---|---|
 | [`src/index.ts`](src/index.ts) | Host half entry point: the `apply`/`inject` object the Loader unwraps, and the re-exports of the public API. |
-| [`src/host/`](src/host) | The Host half, split by concern: `paths.ts` (the on-disk contract), `services.ts` (the Cordis service lookups), `lineage.ts` (the descendant walk), `artifacts.ts` (the log directory and the projection checkpoint), `sweep.ts` (the orphaned-checkpoint repair), `wait.ts` (the bounded waits), `errors.ts` (what a failure is), `report.ts` (what an operation answers), `purge.ts` (the deletion itself), `routes.ts` (the two exact `/api` routes), `tools.ts` (the two agent tools). |
+| [`src/host/`](src/host) | The Host half, split by concern: `paths.ts` (the on-disk contract), `services.ts` (the Cordis service lookups), `lineage.ts` (the descendant walk), `artifacts.ts` (the log directory and the projection checkpoint), `sweep.ts` (the orphaned-checkpoint repair), `wait.ts` (the bounded waits), `errors.ts` (what a failure is, and the one log line every non-fatal step reports through), `report.ts` (what an operation answers), `purge.ts` (the deletion itself), `routes.ts` (the two exact `/api` routes), `tools.ts` (the two agent tools). |
 | [`src/client.ts`](src/client.ts) | Browser half: the Session context-menu action, the confirmation dialog, and the nine dictionaries. One file by necessity — see "TypeScript is the source". |
 | [`src/dsh.d.ts`](src/dsh.d.ts) | Ambient types for the Harness services and the browser module table, because `@deepseek-ai/*` cannot be imported (see below). |
 | `dist/*.js` | The compiled artifacts a profile loads. **Committed on purpose** and never edited by hand. |

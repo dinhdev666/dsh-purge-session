@@ -44,7 +44,7 @@ Requirements:
 | Path | What it is |
 |---|---|
 | [`src/index.ts`](src/index.ts) | Host half entry point: the `apply`/`inject` object and the public API re-exports. |
-| [`src/host/`](src/host) | Host half by concern: `paths.ts` (the on-disk contract), `services.ts` (the Cordis service lookups), `lineage.ts` (the descendant walk), `artifacts.ts` (the log directory and the projection checkpoint), `sweep.ts` (the orphaned-checkpoint repair), `wait.ts` (the bounded waits), `errors.ts` (what a failure is), `report.ts` (what an operation answers), `purge.ts` (the deletion itself), `routes.ts` (the two exact `/api` routes), `tools.ts` (the two agent tools). |
+| [`src/host/`](src/host) | Host half by concern: `paths.ts` (the on-disk contract), `services.ts` (the Cordis service lookups), `lineage.ts` (the descendant walk), `artifacts.ts` (the log directory and the projection checkpoint), `sweep.ts` (the orphaned-checkpoint repair), `wait.ts` (the bounded waits), `errors.ts` (what a failure is, and the one log line every non-fatal step reports through), `report.ts` (what an operation answers), `purge.ts` (the deletion itself), `routes.ts` (the two exact `/api` routes), `tools.ts` (the two agent tools). |
 | [`src/client.ts`](src/client.ts) | Browser half: the Session context-menu action, the confirmation dialog, and the nine dictionaries. One file by necessity — the host concatenates it into a single classic script. |
 | [`src/dsh.d.ts`](src/dsh.d.ts) | Ambient types for the Harness services both halves touch. |
 | `dist/` | **Generated.** The shipped artifacts. Never edit these by hand. |

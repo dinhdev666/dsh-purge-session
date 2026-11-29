@@ -31,3 +31,22 @@ export class SessionNotFoundError extends Error {
 export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
+
+/**
+ * Report one non-fatal purge failure through the Host logger.
+ *
+ * Every step of a purge is best-effort except the removal itself, so each one
+ * logs and continues. They all log the same way — the plugin prefix, what was
+ * being done, then the reason — and that shape is what this helper holds, so a
+ * new step cannot invent a second format. A Host with no logger, or a logger
+ * without `warn`, simply drops the line: a missing log channel must never fail
+ * a deletion that had already decided to proceed.
+ *
+ * @param ctx - Host context.
+ * @param message - what the purge was doing, without the plugin prefix.
+ * @param error - the caught value, when the failure came from one.
+ */
+export function warn(ctx: DshContext, message: string, error?: unknown): void {
+  const detail = error === undefined ? '' : `: ${errorMessage(error)}`
+  ctx.logger?.warn?.(`dsh-purge-session: ${message}${detail}`)
+}

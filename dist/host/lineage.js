@@ -51,7 +51,7 @@ export function headerOf(value) {
  * @param ctx - Host context carrying the Harness services.
  * @returns the headers, in first-seen order.
  */
-export async function knownSessionHeaders(ctx) {
+async function knownSessionHeaders(ctx) {
     const byId = new Map();
     const add = (value) => {
         const header = headerOf(value);

@@ -38,7 +38,7 @@ import {
 } from './paths.js'
 import { projectionCacheService } from './services.js'
 import { DRAIN_SETTLE_MS, sleep } from './wait.js'
-import { errorMessage } from './errors.js'
+import { warn } from './errors.js'
 
 /** How many times the purge re-sweeps for a log directory a late drain re-created. */
 const SWEEP_ATTEMPTS = 3
@@ -207,7 +207,7 @@ export async function deleteProjectionCheckpoint(ctx: DshContext, variants: stri
       try {
         if (await table.delete(variant) === true) removed = true
       } catch (error) {
-        ctx.logger?.warn?.(`dsh-purge-session: could not drop the projection checkpoint for "${variant}": ${errorMessage(error)}`)
+        warn(ctx, `could not drop the projection checkpoint for "${variant}"`, error)
       }
     }
   }
@@ -220,7 +220,7 @@ export async function deleteProjectionCheckpoint(ctx: DshContext, variants: stri
       await rm(file, { force: true })
       removed = true
     } catch (error) {
-      ctx.logger?.warn?.(`dsh-purge-session: could not remove the projection checkpoint file "${file}": ${errorMessage(error)}`)
+      warn(ctx, `could not remove the projection checkpoint file "${file}"`, error)
     }
   }
   return removed

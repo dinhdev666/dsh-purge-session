@@ -60,7 +60,7 @@ export function headerOf(value: unknown): DshSessionHeader | undefined {
  * @param ctx - Host context carrying the Harness services.
  * @returns the headers, in first-seen order.
  */
-export async function knownSessionHeaders(ctx: DshContext): Promise<DshSessionHeader[]> {
+async function knownSessionHeaders(ctx: DshContext): Promise<DshSessionHeader[]> {
   const byId = new Map<string, DshSessionHeader>()
   const add = (value: unknown): void => {
     const header = headerOf(value)
