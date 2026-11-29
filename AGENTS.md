@@ -48,10 +48,12 @@ These are coupled. Change one without the others and something breaks; do not
    Plugin Manager shows one brand in every language. Only `meta.description`
    and the UI strings in the client dictionaries are translated.
 4. **`description` and `keywords` double as the GitHub listing.** The description
-   is the repository description (≤350 characters, one sentence, naming the Host
-   and the operation). Each keyword must be usable verbatim as a GitHub topic:
-   lower-case, hyphenated, ≤50 characters, at most 20 of them. Do not put prose
-   in `keywords`.
+   is the repository description (≤350 characters, one sentence ending with a
+   period, naming the Host and the operation) and is the same string in both
+   places — `gh repo edit --description` must be given the `package.json` value
+   verbatim. Each keyword must be usable verbatim as a GitHub topic:
+   lower-case, hyphenated, ≤50 characters, at most 20 of them, no duplicates.
+   Do not put prose in `keywords`.
 
 The client module `id` in `src/client.ts` (`__ModuleLoader__.load({ id })`) is
 opaque to the browser, but it is kept equal to the package name so one string
