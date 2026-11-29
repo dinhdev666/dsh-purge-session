@@ -38,129 +38,27 @@
  * `origin === 'subagent'` counts as a child: a fork keeps its source id in
  * `parentSession` but is a conversation of its own, and deleting it would
  * remove work nobody asked to delete.
+ *
+ * The modules around this one: `paths.ts` (the on-disk contract), `services.ts`
+ * (the Cordis lookups), `lineage.ts` (the descendant walk), `artifacts.ts`
+ * (the log and the checkpoint), `sweep.ts` (the orphan repair), `wait.ts` (the
+ * bounded waits), `errors.ts` (what a failure is), `report.ts` (what an
+ * operation answers).
  */
 
-import { readdir, rm, stat } from 'node:fs/promises'
-import { join } from 'node:path'
-import { collectDescendants, headerOf } from './lineage.js'
-import {
-  decodeSegment,
-  dshHome,
-  encodeSegment,
-  listJsonDocuments,
-  listProjectDirectories,
-  projectKey,
-  projectionRoot,
-  sessionDir,
-  sessionIdVariants,
-} from './paths.js'
+import { deleteProjectionCheckpoint, deleteSessionLog, sessionLogCandidates, sweepSessionLog } from './artifacts.js'
+import { errorMessage, SessionNotFoundError } from './errors.js'
+import { collectDescendants } from './lineage.js'
+import { sessionIdVariants } from './paths.js'
+import type { DescendantPurge, PreviewReport, PurgeReport } from './report.js'
 import {
   agentsService,
   liveEntry,
-  projectionCacheService,
   sessionPersistenceService,
-  sessionsService,
   terminalsService,
   workspaceRegistryService,
 } from './services.js'
-
-/** How long the purge waits for a cancelled turn to go idle before deleting anyway. */
-const IDLE_TIMEOUT_MS = 15_000
-
-/** How long the purge waits for the store's dispose-time drain to settle. */
-const DRAIN_SETTLE_MS = 250
-
-/** How many times the purge re-sweeps for a log directory a late drain re-created. */
-const SWEEP_ATTEMPTS = 3
-
-/** How one descendant of the requested session resolved. */
-export interface DescendantPurge {
-  id: string
-  /** Edge distance from the requested session; a direct child is `1`. */
-  depth: number
-  ok: boolean
-  directories: string[]
-  error?: string
-}
-
-/** What one successful purge removed. */
-export interface PurgeReport {
-  sessionId: string
-  directories: string[]
-  checkpointRemoved: boolean
-  detached: boolean
-  detachedAgents: number
-  terminalsClosed: number
-  /** The subagent sessions removed with the requested one, deepest first. */
-  descendants: DescendantPurge[]
-  /** True when the requested session itself had no trace left (children did). */
-  alreadyAbsent: boolean
-}
-
-/** One descendant the preview would remove, before anything is touched. */
-export interface DescendantPreview {
-  id: string
-  depth: number
-}
-
-/** What a preview found below one session. */
-export interface PreviewReport {
-  sessionId: string
-  descendants: DescendantPreview[]
-  total: number
-}
-
-/** What one orphan sweep found and removed. */
-export interface OrphanSweepReport {
-  orphans: string[]
-  removed: string[]
-  kept: string[]
-  dryRun: boolean
-}
-
-/** Raised when a purge found no trace of the requested session anywhere. */
-export class SessionNotFoundError extends Error {
-  /** Stable marker for callers that must distinguish "already gone". */
-  readonly code = 'SESSION_NOT_FOUND'
-
-  /** @param id - the requested Session identity. */
-  constructor(id: string) {
-    super(`session "${id}" does not exist`)
-    this.name = 'SessionNotFoundError'
-  }
-}
-
-/** A promise that settles after `ms`, keeping the event loop alive until it does. */
-function sleep(ms: number): Promise<void> {
-  return new Promise<void>((settle) => { setTimeout(settle, ms) })
-}
-
-/**
- * Resolve `work` unless it takes longer than `ms`.
- *
- * A stuck driver, a wedged writer, or an idle callback that never fires must
- * not turn a delete into a hang: every wait in this purge is bounded and a
- * timeout only costs a re-sweep, never the deletion itself.
- *
- * The deadline timer is deliberately NOT `unref`'d: a purge may be the only
- * work the process has in flight, and an unref'd timer would let the event loop
- * drain and the process exit in the middle of a deletion that had already
- * decided to proceed.
- */
-async function bounded<T>(work: Promise<T> | T, ms: number): Promise<T | undefined> {
-  // The Node and DOM `setTimeout` declarations disagree on the handle type, and
-  // this bundle compiles with both libraries loaded, so the handle is held
-  // opaquely rather than named as either one.
-  let timer: unknown
-  try {
-    return await Promise.race([
-      Promise.resolve(work),
-      new Promise<undefined>((settle) => { timer = setTimeout(settle, ms) }),
-    ])
-  } finally {
-    clearTimeout(timer as Parameters<typeof clearTimeout>[0])
-  }
-}
+import { bounded, DRAIN_SETTLE_MS, IDLE_TIMEOUT_MS, sleep } from './wait.js'
 
 /**
  * Resolve the session header, preferring the live session and falling back to
@@ -277,9 +175,8 @@ async function stopSessionWork(ctx: DshContext, id: string, variants: string[]):
  */
 async function closeTerminals(ctx: DshContext, variants: string[]): Promise<number> {
   const terminals = terminalsService(ctx)
-  if (terminals === undefined) return 0
   const agents = agentsService(ctx)
-  if (agents === undefined) return 0
+  if (terminals === undefined || agents === undefined) return 0
   let closed = 0
   for (const variant of variants) {
     const owner: unknown = agents.get(variant)
@@ -297,7 +194,7 @@ async function closeTerminals(ctx: DshContext, variants: string[]): Promise<numb
         await bounded(terminals.kill(owner, terminalId, 'session deleted'), IDLE_TIMEOUT_MS)
         closed += 1
       } catch (error) {
-        ctx.logger?.warn?.(`dsh-purge-session: could not close terminal "${terminalId}": ${String(error)}`)
+        ctx.logger?.warn?.(`dsh-purge-session: could not close terminal "${terminalId}": ${errorMessage(error)}`)
       }
     }
   }
@@ -331,7 +228,7 @@ function detachLiveAgents(ctx: DshContext, variants: string[]): number {
       else store.delete(variant)
       detached += 1
     } catch (error) {
-      ctx.logger?.warn?.(`dsh-purge-session: could not detach the live agent "${variant}": ${String(error)}`)
+      ctx.logger?.warn?.(`dsh-purge-session: could not detach the live agent "${variant}": ${errorMessage(error)}`)
     }
   }
   return detached
@@ -377,7 +274,7 @@ async function detachLiveSession(ctx: DshContext, variants: string[]): Promise<b
       return true
     }
   } catch (error) {
-    ctx.logger?.warn?.(`dsh-purge-session: could not detach the live session: ${String(error)}`)
+    ctx.logger?.warn?.(`dsh-purge-session: could not detach the live session: ${errorMessage(error)}`)
   }
   return false
 }
@@ -396,7 +293,7 @@ async function detachFromWorkspaces(ctx: DshContext, variants: string[]): Promis
         await workspace.detachSession(variant)
         detached += 1
       } catch (error) {
-        ctx.logger?.warn?.(`dsh-purge-session: could not detach session "${variant}" from workspace "${workspace.id}": ${String(error)}`)
+        ctx.logger?.warn?.(`dsh-purge-session: could not detach session "${variant}" from workspace "${workspace.id}": ${errorMessage(error)}`)
       }
     }
   }
@@ -430,193 +327,28 @@ async function clearRegistrySets(ctx: DshContext, variants: string[]): Promise<v
 }
 
 /**
- * Every on-disk directory that belongs to one session.
+ * Announce the removal on the Host event bus.
  *
- * The session id encodes injectively (`encodeSegment`), so a session's own
- * segment is identical in every project directory; only the project directory
- * varies with the recorded `cwd`. The scan therefore finds the log even when
- * the header cannot be read or records a `cwd` whose `projectKey` disagrees
- * with the directory the artifact was actually written under, which would make
- * a header-derived path a silent no-op (`rm` with `force` tolerates an absent
- * path). The JSONL backend discovers sessions by scanning the filesystem too,
- * so removing the directory removes the session from `list()` and `stat()`.
+ * `api-session/removed` is one of the forwarded Remote events
+ * (`dsh-api-remotes/src/remote-events.ts`), so every attached browser drops the
+ * row through `sessions.handleSessionRemoved`. Without this the sidebar keeps a
+ * departed row: the workspace detach this purge performs re-groups it under
+ * "Ungrouped", and a second attempt then reports a failure because the log is
+ * already gone.
  *
- * @param header - resolved session header, when one could be read.
- * @param variants - candidate identities.
- * @returns the candidate directories, in discovery order.
- */
-async function sessionLogCandidates(header: DshSessionHeader | undefined, variants: string[]): Promise<string[]> {
-  const root = dshHome('sessions')
-  const candidates = new Set<string>()
-  if (header !== undefined) {
-    const headerId = typeof header.id === 'string' && header.id.length > 0 ? header.id : undefined
-    for (const id of sessionIdVariants(headerId ?? (variants[0] as string))) candidates.add(sessionDir(root, header.cwd, id))
-  }
-  const projects = await listProjectDirectories(root)
-  for (const variant of variants) {
-    const segment = encodeSegment(variant)
-    for (const project of projects) candidates.add(join(project, segment))
-  }
-  return [...candidates]
-}
-
-/** How one candidate directory removal resolved. */
-type RemoveOutcome = 'removed' | 'absent' | 'failed'
-
-/**
- * Remove one candidate session directory when it is present.
- *
- * @param dir - absolute candidate path.
- * @returns `'removed'`, `'absent'`, or `'failed'`.
- */
-async function removeDirectory(dir: string): Promise<RemoveOutcome> {
-  const present = await stat(dir).then((entry) => entry.isDirectory(), () => false)
-  if (!present) return 'absent'
-  try {
-    await rm(dir, { recursive: true, force: true })
-  } catch {
-    return 'failed'
-  }
-  return 'removed'
-}
-
-/** What one pass over the candidate directories found. */
-interface LogSweep {
-  /** Directories this pass removed. */
-  removed: string[]
-  /** Directories this pass could not remove. */
-  failures: string[]
-  /** Whether anything was removed, so the caller knows to sweep again. */
-  found: boolean
-}
-
-/**
- * One pass over every candidate directory of one session.
- *
- * @param candidates - absolute candidate paths.
- * @returns what this pass removed, what it could not remove, and whether it removed anything.
- */
-async function sweepSessionLog(candidates: string[]): Promise<LogSweep> {
-  const removed: string[] = []
-  const failures: string[] = []
-  let found = false
-  for (const dir of candidates) {
-    const outcome = await removeDirectory(dir)
-    if (outcome === 'removed') {
-      found = true
-      if (!removed.includes(dir)) removed.push(dir)
-    } else if (outcome === 'failed') {
-      failures.push(dir)
-    }
-  }
-  return { removed, failures, found }
-}
-
-/**
- * Delete every on-disk directory that belongs to one session.
- *
- * The sweep repeats: the store's dispose-time drain appends buffered events
- * through the still-open write handle, so a directory removed a moment too
- * early is re-created by that drain. Each pass re-checks every candidate and
- * the loop stops as soon as a pass finds nothing left, so the common case
- * costs one pass and a late drain costs one more.
- *
- * @param id - Session identity, for the failure message.
- * @param header - resolved session header, when one could be read.
- * @param variants - candidate identities.
- * @returns the removed directories, in discovery order.
- */
-async function deleteSessionLog(
-  id: string,
-  header: DshSessionHeader | undefined,
-  variants: string[],
-): Promise<string[]> {
-  const candidates = await sessionLogCandidates(header, variants)
-  const removed: string[] = []
-  const failures: string[] = []
-  for (let attempt = 0; attempt < SWEEP_ATTEMPTS; attempt++) {
-    const sweep = await sweepSessionLog(candidates)
-    for (const dir of sweep.removed) if (!removed.includes(dir)) removed.push(dir)
-    failures.push(...sweep.failures)
-    if (!sweep.found) break
-    // Give the dispose-time drain a moment to land before the final check.
-    if (attempt < SWEEP_ATTEMPTS - 1) await sleep(DRAIN_SETTLE_MS)
-  }
-  if (failures.length > 0) {
-    throw new Error(`could not remove every session directory for "${id}": ${failures.join('; ')}`)
-  }
-  return removed
-}
-
-/**
- * Every checkpoint file in the cache directory that belongs to one session.
- *
- * The scan also catches the transitional `--<id>--` spelling an older plugin
- * generation left behind, so a purge cleans it too.
- *
- * @param variants - candidate identities.
- * @returns absolute file paths, in directory order.
- */
-async function checkpointFiles(variants: string[]): Promise<string[]> {
-  const segments = new Set<string>()
-  for (const variant of variants) {
-    segments.add(`${encodeSegment(variant)}.json`)
-    segments.add(`${encodeSegment(projectKey(variant))}.json`)
-  }
-  const documents = await listJsonDocuments(projectionRoot())
-  return documents
-    .filter((document) => segments.has(document.name) && document.stats?.isFile() === true)
-    .map((document) => document.file)
-}
-
-/**
- * Delete the session's derived projection-cache checkpoint.
- *
- * The cache is a fold shortcut, never an authority, so a leftover row is inert
- * — but it holds a copy of the folded conversation text, the title, and the
- * turn outline, so a complete purge removes it. The checkpoint is dropped
- * through the storage domain that owns it, which is the only way that clears
- * the in-memory table and the file together: deleting the file alone leaves
- * the row resident, and the cache re-publishes it on the next checkpoint
- * (`turn/end`, session creation, or the throttle) or on the session's disposal.
- *
- * The file path is the fallback for a profile where the domain is not
- * reachable. It is not built from the id alone: the directory is scanned for
- * every `<segment>.json` whose decoded name matches the id, because a
- * checkpoint may have been written under a different spelling of the same
- * identity (a bare UUID and its `session-`-prefixed form are the two DSH
- * mints) and a purged session must not leave either behind.
+ * The shipped `dsh-api-session-controller` emits this itself when a session is
+ * disposed, so this is only used for a session that had no live entry to
+ * dispose.
  *
  * @param ctx - Host context.
- * @param variants - candidate identities.
- * @returns whether at least one checkpoint row or file was present and removed.
+ * @param id - the removed Session identity.
  */
-async function deleteProjectionCheckpoint(ctx: DshContext, variants: string[]): Promise<boolean> {
-  let removed = false
-  const cache = projectionCacheService(ctx)
-  const table = cache?.table
-  if (table !== undefined && typeof table.delete === 'function') {
-    for (const variant of variants) {
-      try {
-        if (await table.delete(variant) === true) removed = true
-      } catch (error) {
-        ctx.logger?.warn?.(`dsh-purge-session: could not drop the projection checkpoint for "${variant}": ${String(error)}`)
-      }
-    }
+function announceRemoval(ctx: DshContext, id: string): void {
+  try {
+    ctx.emit?.('api-session/removed', id)
+  } catch (error) {
+    ctx.logger?.warn?.(`dsh-purge-session: could not announce removal of "${id}": ${errorMessage(error)}`)
   }
-  for (const file of await checkpointFiles(variants)) {
-    try {
-      // `rm` with `force` succeeds for an absent file, so presence was
-      // established by the scan: the report distinguishes "removed" from "was
-      // not there", and the caller uses that to tell a real purge from an
-      // unknown id.
-      await rm(file, { force: true })
-      removed = true
-    } catch (error) {
-      ctx.logger?.warn?.(`dsh-purge-session: could not remove the projection checkpoint file "${file}": ${String(error)}`)
-    }
-  }
-  return removed
 }
 
 /**
@@ -721,7 +453,7 @@ export async function purgeSession(ctx: DshContext, id: string): Promise<PurgeRe
       const report = await purgeOne(ctx, descendant.id)
       removed.push({ id: descendant.id, depth: descendant.depth, ok: true, directories: report.directories })
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
+      const message = errorMessage(error)
       ctx.logger?.warn?.(`dsh-purge-session: could not remove the subagent session "${descendant.id}": ${message}`)
       removed.push({ id: descendant.id, depth: descendant.depth, ok: false, directories: [], error: message })
     }
@@ -769,121 +501,4 @@ export async function previewPurge(ctx: DshContext, id: string): Promise<Preview
     descendants: descendants.map((entry) => ({ id: entry.id, depth: entry.depth })),
     total: descendants.length,
   }
-}
-
-/**
- * Announce the removal on the Host event bus.
- *
- * `api-session/removed` is one of the forwarded Remote events
- * (`dsh-api-remotes/src/remote-events.ts`), so every attached browser drops the
- * row through `sessions.handleSessionRemoved`. Without this the sidebar keeps a
- * departed row: the workspace detach this purge performs re-groups it under
- * "Ungrouped", and a second attempt then reports a failure because the log is
- * already gone.
- *
- * The shipped `dsh-api-session-controller` emits this itself when a session is
- * disposed, so this is only used for a session that had no live entry to
- * dispose.
- *
- * @param ctx - Host context.
- * @param id - the removed Session identity.
- */
-function announceRemoval(ctx: DshContext, id: string): void {
-  try {
-    ctx.emit?.('api-session/removed', id)
-  } catch (error) {
-    ctx.logger?.warn?.(`dsh-purge-session: could not announce removal of "${id}": ${String(error)}`)
-  }
-}
-
-/**
- * Every session identity that still has a log directory on disk, as encoded
- * segments, so the orphan sweep can tell a live session from a leftover.
- *
- * @param ctx - Host context, for the persistence listing when it is available.
- * @returns the encoded session segments found under the sessions root.
- */
-async function knownSessionSegments(ctx: DshContext): Promise<Set<string>> {
-  const found = new Set<string>()
-  for (const project of await listProjectDirectories(dshHome('sessions'))) {
-    let entries
-    try {
-      entries = await readdir(project, { withFileTypes: true })
-    } catch {
-      continue
-    }
-    for (const entry of entries) {
-      if (entry.isDirectory()) found.add(entry.name)
-    }
-  }
-  // A persistence backend that lists without touching this layout is a second
-  // witness; an unreachable one simply adds nothing.
-  try {
-    const persistence = sessionPersistenceService(ctx)
-    for (const snapshot of await persistence?.list() ?? []) {
-      const header = headerOf(snapshot)
-      if (header !== undefined) found.add(encodeSegment(header.id))
-    }
-  } catch {
-    // A failing listing must not make the sweep delete more, only less.
-  }
-  return found
-}
-
-/**
- * Delete every projection checkpoint whose session no longer exists.
- *
- * The purge above keeps the cache in step from now on, but checkpoints written
- * by an earlier purge — one that removed the log without dropping the row —
- * survive it, and each one still holds a copy of a deleted conversation. The
- * sweep is the repair for that already-existing residue.
- *
- * It is deliberately conservative, because the checkpoint is the only durable
- * record of a session's title and folded state and the cache is an authority
- * for nothing else:
- *
- *   - a checkpoint whose session is still live in this Host is kept, even when
- *     its log directory has not been materialized yet;
- *   - a checkpoint newer than `minAgeMs` is kept, so a session created moments
- *     ago is never mistaken for an orphan;
- *   - an id is only removed when no project directory holds its log.
- *
- * @param ctx - Host context, for the live-session and persistence lookups.
- * @param options - `minAgeMs` overrides the age guard; `dryRun` reports only.
- * @returns the orphaned checkpoint ids, and the ids that were removed.
- */
-export async function sweepOrphanedCheckpoints(
-  ctx: DshContext,
-  options: { minAgeMs?: number; dryRun?: boolean } = {},
-): Promise<OrphanSweepReport> {
-  const minAgeMs = typeof options.minAgeMs === 'number' ? options.minAgeMs : 24 * 60 * 60 * 1000
-  const dryRun = options.dryRun === true
-  const root = projectionRoot()
-  const sessions = sessionsService(ctx)
-  const known = await knownSessionSegments(ctx)
-  const orphans: string[] = []
-  const removed: string[] = []
-  const kept: string[] = []
-  const now = Date.now()
-  for (const { name, file, stats } of await listJsonDocuments(root)) {
-    if (stats === undefined || !stats.isFile()) continue
-    const id = decodeSegment(name.slice(0, -'.json'.length))
-    if (now - stats.mtimeMs < minAgeMs) continue
-    if (known.has(encodeSegment(id))) continue
-    if (sessionIdVariants(id).some((variant) => sessions?.get(variant) !== undefined)) {
-      kept.push(id)
-      continue
-    }
-    orphans.push(id)
-    if (dryRun) continue
-    try {
-      const cache = projectionCacheService(ctx)
-      await cache?.table?.delete(id)
-      await rm(file, { force: true })
-      removed.push(id)
-    } catch (error) {
-      ctx.logger?.warn?.(`dsh-purge-session: could not remove the orphaned checkpoint "${id}": ${String(error)}`)
-    }
-  }
-  return { orphans, removed, kept, dryRun }
 }

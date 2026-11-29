@@ -21,7 +21,12 @@
  * | `host/paths.ts` | the on-disk contract: home, project key, session dir, checkpoint dir |
  * | `host/services.ts` | every Harness service, reached through `ctx.get` |
  * | `host/lineage.ts` | the session family: the descendant walk |
- * | `host/purge.ts` | the deletion itself, and the orphaned-checkpoint sweep |
+ * | `host/artifacts.ts` | the durable artifacts: the log directory and the projection checkpoint |
+ * | `host/sweep.ts` | the opt-in repair sweep for orphaned checkpoints |
+ * | `host/wait.ts` | the bounded waits every step races against |
+ * | `host/errors.ts` | what a failure is, and how one is rendered |
+ * | `host/report.ts` | what one operation answers |
+ * | `host/purge.ts` | the deletion itself, root and descendants |
  * | `host/routes.ts` | the two exact `/api` routes |
  * | `host/tools.ts` | the two agent tools |
  */
@@ -31,8 +36,10 @@ import { purgeSessionTool, sweepOrphanedCheckpointsTool } from './host/tools.js'
 import { connectionService, toolsService } from './host/services.js'
 
 export { PREVIEW_PATH, PREVIEW_ROUTE, PURGE_PATH, PURGE_ROUTE }
-export { previewPurge, purgeSession, sweepOrphanedCheckpoints, SessionNotFoundError } from './host/purge.js'
-export type { DescendantPreview, DescendantPurge, OrphanSweepReport, PreviewReport, PurgeReport } from './host/purge.js'
+export { previewPurge, purgeSession } from './host/purge.js'
+export { sweepOrphanedCheckpoints } from './host/sweep.js'
+export { SessionNotFoundError } from './host/errors.js'
+export type { DescendantPreview, DescendantPurge, OrphanSweepReport, PreviewReport, PurgeReport } from './host/report.js'
 
 /**
  * The services this plugin reaches through the Cordis context. `connection` and

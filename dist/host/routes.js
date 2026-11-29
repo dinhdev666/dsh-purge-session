@@ -11,7 +11,8 @@
  * principal that is not the owner, which is why an unauthenticated probe of a
  * registered route answers **401** — that is the proof the route exists.
  */
-import { previewPurge, purgeSession, SessionNotFoundError } from './purge.js';
+import { errorMessage, SessionNotFoundError } from './errors.js';
+import { previewPurge, purgeSession } from './purge.js';
 /** Exact route below `/api` that serves one purge request. */
 export const PURGE_PATH = '/api/dsh-purge-session/purge';
 /** Browser-relative form of {@link PURGE_PATH}; the page resolves it against its document base. */
@@ -35,10 +36,6 @@ function json(value, status) {
         status,
         headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
     });
-}
-/** The message one thrown value carries. */
-function message(error) {
-    return error instanceof Error ? error.message : String(error);
 }
 /**
  * One exact route: the envelope both routes share.
@@ -79,7 +76,7 @@ export function createPurgeRoute(ctx) {
         // the row away, instead of reporting that a departed session cannot be
         // deleted.
         ? json({ ok: true, sessionId, alreadyAbsent: true }, 200)
-        : json({ ok: false, error: message(error) }, 500));
+        : json({ ok: false, error: errorMessage(error) }, 500));
 }
 /**
  * The Fetch route that answers what a purge would remove.
@@ -92,5 +89,5 @@ export function createPurgeRoute(ctx) {
  * @returns the route handler.
  */
 export function createPreviewRoute(ctx) {
-    return createRoute((sessionId) => previewPurge(ctx, sessionId), (error) => json({ ok: false, error: message(error) }, 500));
+    return createRoute((sessionId) => previewPurge(ctx, sessionId), (error) => json({ ok: false, error: errorMessage(error) }, 500));
 }

@@ -88,16 +88,14 @@ window.__ModuleLoader__.load({
     interface PurgeAnswer {
       ok?: boolean
       error?: string
-      alreadyAbsent?: boolean
       descendants?: { id: string; depth: number; ok?: boolean; error?: string }[]
     }
 
-    /** The Host's answer to one preview request. */
+    /** The Host's answer to one preview request: only the count is read. */
     interface PreviewAnswer {
       ok?: boolean
       error?: string
       total?: number
-      descendants?: { id: string; depth: number }[]
     }
 
     /** The draft state one pending confirmation holds. */

@@ -12,7 +12,8 @@
  * registered route answers **401** — that is the proof the route exists.
  */
 
-import { previewPurge, purgeSession, SessionNotFoundError } from './purge.js'
+import { errorMessage, SessionNotFoundError } from './errors.js'
+import { previewPurge, purgeSession } from './purge.js'
 
 /** Exact route below `/api` that serves one purge request. */
 export const PURGE_PATH = '/api/dsh-purge-session/purge'
@@ -63,11 +64,6 @@ function json(value: unknown, status: number): Response {
   })
 }
 
-/** The message one thrown value carries. */
-function message(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
-}
-
 /**
  * One exact route: the envelope both routes share.
  *
@@ -111,7 +107,7 @@ export function createPurgeRoute(ctx: DshContext): (request: Request) => Promise
       // the row away, instead of reporting that a departed session cannot be
       // deleted.
       ? json({ ok: true, sessionId, alreadyAbsent: true } satisfies PurgeAnswer, 200)
-      : json({ ok: false, error: message(error) } satisfies PurgeAnswer, 500),
+      : json({ ok: false, error: errorMessage(error) } satisfies PurgeAnswer, 500),
   )
 }
 
@@ -128,6 +124,6 @@ export function createPurgeRoute(ctx: DshContext): (request: Request) => Promise
 export function createPreviewRoute(ctx: DshContext): (request: Request) => Promise<Response> {
   return createRoute(
     (sessionId) => previewPurge(ctx, sessionId),
-    (error) => json({ ok: false, error: message(error) } satisfies PurgeAnswer, 500),
+    (error) => json({ ok: false, error: errorMessage(error) } satisfies PurgeAnswer, 500),
   )
 }

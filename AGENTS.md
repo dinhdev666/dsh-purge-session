@@ -20,7 +20,7 @@ the deletion itself.
 | Path | What it is |
 |---|---|
 | [`src/index.ts`](src/index.ts) | Host half entry point: the `apply`/`inject` object the Loader unwraps, and the re-exports of the public API. |
-| [`src/host/`](src/host) | The Host half, split by concern: `paths.ts` (the on-disk contract), `services.ts` (the Cordis service lookups), `lineage.ts` (the descendant walk), `purge.ts` (the deletion and the orphan sweep), `routes.ts` (the two exact `/api` routes), `tools.ts` (the two agent tools). |
+| [`src/host/`](src/host) | The Host half, split by concern: `paths.ts` (the on-disk contract), `services.ts` (the Cordis service lookups), `lineage.ts` (the descendant walk), `artifacts.ts` (the log directory and the projection checkpoint), `sweep.ts` (the orphaned-checkpoint repair), `wait.ts` (the bounded waits), `errors.ts` (what a failure is), `report.ts` (what an operation answers), `purge.ts` (the deletion itself), `routes.ts` (the two exact `/api` routes), `tools.ts` (the two agent tools). |
 | [`src/client.ts`](src/client.ts) | Browser half: the Session context-menu action, the confirmation dialog, and the nine dictionaries. One file by necessity — see "TypeScript is the source". |
 | [`src/dsh.d.ts`](src/dsh.d.ts) | Ambient types for the Harness services and the browser module table, because `@deepseek-ai/*` cannot be imported (see below). |
 | `dist/*.js` | The compiled artifacts a profile loads. **Committed on purpose** and never edited by hand. |
@@ -701,10 +701,11 @@ Regenerate `dist/` with `pnpm run build` before running them.
   rendered dialog tree, presses the confirm button, and checks the label, the
   preview request, the extra descendant line and its Vietnamese wording, the
   purge route, the Vietnamese notice (including the partial variant when a
-  descendant survives), the settle, and that the Session list is *not* re-pulled.
-  It also checks the injected CSS against the shipped token list
-  (`tokens.json`, dumped from the two stylesheets) and against the host's dialog
-  metrics.
+  descendant survives), the settle, that Escape and Cancel settle without
+  purging while a backdrop click does not settle, and that the Session list is
+  *not* re-pulled. It also checks the injected CSS against the shipped token
+  list (`tokens.json`, dumped from the two stylesheets) and against the host's
+  dialog metrics.
 
 Run all three with the Harness's own Node:
 

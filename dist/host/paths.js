@@ -31,7 +31,7 @@ import { join, resolve } from 'node:path';
  * configure `DSH_HOME=~/somewhere`, which must not become a path relative to
  * the process working directory.
  */
-export function expandHomePath(value) {
+function expandHomePath(value) {
     if (value === '~')
         return homedir();
     if (value.startsWith('~/') || value.startsWith('~\\'))

@@ -8,7 +8,8 @@
  * The output contract is shared, because every answer here is one line of text:
  * a tool result the model reads, not a UI document.
  */
-import { purgeSession, sweepOrphanedCheckpoints } from './purge.js';
+import { purgeSession } from './purge.js';
+import { sweepOrphanedCheckpoints } from './sweep.js';
 /** One message rendered for a tool result or a UI notice. */
 function text(value) {
     return { type: 'text', text: value };

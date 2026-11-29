@@ -25,8 +25,6 @@ interface DshSessionHeader {
   readonly cwd?: string
   /** Direct creator of a subagent Session; a fork may also carry one. */
   readonly parentSession?: string
-  /** Whether this Session holds a fork-inherited prefix. */
-  readonly isSeeded?: boolean
   /**
    * Coarse classification of a session created as a subagent child. The shipped
    * `dsh-session` header contract is explicit that `parentSession` alone does

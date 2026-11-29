@@ -179,7 +179,8 @@ The full reasoning, including the traps that shaped it, is in
 
 ```
 src/index.ts       Host half entry point: the apply/inject object and the public API
-src/host/          Host half by concern: paths, services, lineage, purge, routes, tools
+src/host/          Host half by concern: paths, services, lineage, artifacts, sweep,
+                   wait, errors, report, purge, routes, tools
 src/client.ts      Browser half: Session menu action, confirmation dialog, 9 dictionaries
 src/dsh.d.ts       Ambient types for the Harness services and the browser module table
 dist/              Compiled artifacts a profile loads (committed on purpose)
