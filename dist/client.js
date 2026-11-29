@@ -58,13 +58,30 @@ window.__ModuleLoader__.load({
          * ui-workspace dictionary: session is 会话 / session / セッション / sesión /
          * session / Sitzung / сеанс / sessão / phiên, and the `{title}` placeholder
          * is kept exactly as the host's own confirm dialogs use it.
+         *
+         * Two keys carry a variant rather than a clever placeholder:
+         *
+         * - `confirm.descriptionUntitled` is the same sentence with no name to
+         *   quote. A session that was never titled reaches this dialog with a blank
+         *   title (the host's own row passes `row.title`, which is undefined or
+         *   empty until the first title is generated), and `“{title}”` then rendered
+         *   as a bare pair of quotes. Falling back to the session id would print a
+         *   UUID inside the quotes, which names nothing the user recognizes, so the
+         *   sentence drops the name and the dialog identifies the session by its id
+         *   in a separate, dimmed line instead.
+         * - `confirm.subagents.one` / `.other` are the host's own plural split
+         *   (`sessions.count.one/.other` in ui-workspace). One nested session must
+         *   not read as "1 subagent session(s)".
          */
         const DICTIONARIES = {
             en: {
                 'menu.deleteSession': 'Delete session',
                 'confirm.title': 'Delete this session?',
                 'confirm.description': '“{title}” and its entire conversation history will be permanently deleted. This cannot be undone.',
-                'confirm.subagents': 'The {count} subagent session(s) it started will be deleted with it. This cannot be undone.',
+                'confirm.descriptionUntitled': 'This session and its entire conversation history will be permanently deleted. This cannot be undone.',
+                'confirm.id': 'Session ID',
+                'confirm.subagents.one': '{count} subagent session started by this session will be deleted with it. This cannot be undone.',
+                'confirm.subagents.other': '{count} subagent sessions started by this session will be deleted with it. This cannot be undone.',
                 'confirm.action': 'Delete',
                 'confirm.cancel': 'Cancel',
                 'confirm.close': 'Close',
@@ -72,25 +89,33 @@ window.__ModuleLoader__.load({
                 'notice.deleted': 'Session deleted.',
                 'notice.partial': 'Session deleted, but {count} subagent session(s) could not be removed: {message}',
                 'notice.failed': 'Could not delete the session: {message}',
+                'error.unknown': 'The session could not be deleted.',
             },
             zh: {
                 'menu.deleteSession': '删除会话',
                 'confirm.title': '删除此会话?',
                 'confirm.description': '“{title}”及其全部对话历史将被永久删除。此操作无法撤销。',
-                'confirm.subagents': '该会话启动的 {count} 个智能体子会话也将被一并删除。此操作无法撤销。',
+                'confirm.descriptionUntitled': '此会话及其全部对话历史将被永久删除。此操作无法撤销。',
+                'confirm.id': '会话 ID',
+                'confirm.subagents.one': '该会话启动的 {count} 个智能体子会话也将被一并删除。此操作无法撤销。',
+                'confirm.subagents.other': '该会话启动的 {count} 个智能体子会话也将被一并删除。此操作无法撤销。',
                 'confirm.action': '删除',
                 'confirm.cancel': '取消',
                 'confirm.close': '关闭',
                 'confirm.pending': '正在删除...',
                 'notice.deleted': '会话已删除。',
                 'notice.partial': '会话已删除，但有 {count} 个智能体子会话无法删除：{message}',
-                'notice.failed': '无法删除该会话:{message}',
+                'notice.failed': '无法删除该会话：{message}',
+                'error.unknown': '无法删除该会话。',
             },
             ja: {
                 'menu.deleteSession': 'セッションを削除',
                 'confirm.title': 'このセッションを削除しますか?',
                 'confirm.description': '「{title}」とその会話履歴はすべて完全に削除されます。この操作は元に戻せません。',
-                'confirm.subagents': 'このセッションが起動した {count} 件のサブエージェントセッションも一緒に削除されます。この操作は元に戻せません。',
+                'confirm.descriptionUntitled': 'このセッションとその会話履歴はすべて完全に削除されます。この操作は元に戻せません。',
+                'confirm.id': 'セッション ID',
+                'confirm.subagents.one': 'このセッションが起動した {count} 件のサブエージェントセッションも一緒に削除されます。この操作は元に戻せません。',
+                'confirm.subagents.other': 'このセッションが起動した {count} 件のサブエージェントセッションも一緒に削除されます。この操作は元に戻せません。',
                 'confirm.action': '削除',
                 'confirm.cancel': 'キャンセル',
                 'confirm.close': '閉じる',
@@ -98,12 +123,16 @@ window.__ModuleLoader__.load({
                 'notice.deleted': 'セッションを削除しました。',
                 'notice.partial': 'セッションを削除しましたが、{count} 件のサブエージェントセッションを削除できませんでした: {message}',
                 'notice.failed': 'セッションを削除できませんでした: {message}',
+                'error.unknown': 'セッションを削除できませんでした。',
             },
             es: {
                 'menu.deleteSession': 'Eliminar sesión',
                 'confirm.title': '¿Eliminar esta sesión?',
                 'confirm.description': '«{title}» y todo su historial de conversación se eliminarán de forma permanente. Esto no se puede deshacer.',
-                'confirm.subagents': 'Las {count} sesiones de subagente que inició esta sesión también se eliminarán con ella. Esto no se puede deshacer.',
+                'confirm.descriptionUntitled': 'Esta sesión y todo su historial de conversación se eliminarán de forma permanente. Esto no se puede deshacer.',
+                'confirm.id': 'ID de sesión',
+                'confirm.subagents.one': '{count} sesión de subagente iniciada por esta sesión también se eliminará. Esto no se puede deshacer.',
+                'confirm.subagents.other': '{count} sesiones de subagente iniciadas por esta sesión también se eliminarán. Esto no se puede deshacer.',
                 'confirm.action': 'Eliminar',
                 'confirm.cancel': 'Cancelar',
                 'confirm.close': 'Cerrar',
@@ -111,12 +140,16 @@ window.__ModuleLoader__.load({
                 'notice.deleted': 'Sesión eliminada.',
                 'notice.partial': 'Sesión eliminada, pero no se pudieron eliminar {count} sesiones de subagente: {message}',
                 'notice.failed': 'No se pudo eliminar la sesión: {message}',
+                'error.unknown': 'No se pudo eliminar la sesión.',
             },
             fr: {
                 'menu.deleteSession': 'Supprimer la session',
                 'confirm.title': 'Supprimer cette session ?',
                 'confirm.description': '« {title} » et l\'intégralité de son historique de conversation seront définitivement supprimés. Cette action est irréversible.',
-                'confirm.subagents': 'Les {count} sessions de sous-agent qu\'elle a lancées seront également supprimées. Cette action est irréversible.',
+                'confirm.descriptionUntitled': 'Cette session et l\'intégralité de son historique de conversation seront définitivement supprimés. Cette action est irréversible.',
+                'confirm.id': 'ID de session',
+                'confirm.subagents.one': '{count} session de sous-agent lancée par cette session sera également supprimée. Cette action est irréversible.',
+                'confirm.subagents.other': '{count} sessions de sous-agent lancées par cette session seront également supprimées. Cette action est irréversible.',
                 'confirm.action': 'Supprimer',
                 'confirm.cancel': 'Annuler',
                 'confirm.close': 'Fermer',
@@ -124,12 +157,16 @@ window.__ModuleLoader__.load({
                 'notice.deleted': 'Session supprimée.',
                 'notice.partial': 'Session supprimée, mais {count} sessions de sous-agent n\'ont pas pu être supprimées : {message}',
                 'notice.failed': 'Impossible de supprimer la session : {message}',
+                'error.unknown': 'Impossible de supprimer la session.',
             },
             de: {
                 'menu.deleteSession': 'Sitzung löschen',
                 'confirm.title': 'Diese Sitzung löschen?',
                 'confirm.description': '„{title}“ und der gesamte Gesprächsverlauf werden endgültig gelöscht. Dies kann nicht rückgängig gemacht werden.',
-                'confirm.subagents': 'Auch die {count} Subagent-Sitzungen, die diese Sitzung gestartet hat, werden gelöscht. Dies kann nicht rückgängig gemacht werden.',
+                'confirm.descriptionUntitled': 'Diese Sitzung und der gesamte Gesprächsverlauf werden endgültig gelöscht. Dies kann nicht rückgängig gemacht werden.',
+                'confirm.id': 'Sitzungs-ID',
+                'confirm.subagents.one': '{count} von dieser Sitzung gestartete Subagent-Sitzung wird ebenfalls gelöscht. Dies kann nicht rückgängig gemacht werden.',
+                'confirm.subagents.other': '{count} von dieser Sitzung gestartete Subagent-Sitzungen werden ebenfalls gelöscht. Dies kann nicht rückgängig gemacht werden.',
                 'confirm.action': 'Löschen',
                 'confirm.cancel': 'Abbrechen',
                 'confirm.close': 'Schließen',
@@ -137,12 +174,16 @@ window.__ModuleLoader__.load({
                 'notice.deleted': 'Sitzung gelöscht.',
                 'notice.partial': 'Sitzung gelöscht, aber {count} Subagent-Sitzungen konnten nicht gelöscht werden: {message}',
                 'notice.failed': 'Die Sitzung konnte nicht gelöscht werden: {message}',
+                'error.unknown': 'Die Sitzung konnte nicht gelöscht werden.',
             },
             ru: {
                 'menu.deleteSession': 'Удалить сеанс',
                 'confirm.title': 'Удалить этот сеанс?',
                 'confirm.description': '«{title}» и вся история его разговора будут удалены безвозвратно. Это действие нельзя отменить.',
-                'confirm.subagents': 'Также будут удалены {count} сеансов подчинённых агентов, которые запустил этот сеанс. Это действие нельзя отменить.',
+                'confirm.descriptionUntitled': 'Этот сеанс и вся история его разговора будут удалены безвозвратно. Это действие нельзя отменить.',
+                'confirm.id': 'ID сеанса',
+                'confirm.subagents.one': 'Запущенный этим сеансом {count} сеанс подчинённого агента также будет удалён. Это действие нельзя отменить.',
+                'confirm.subagents.other': 'Запущенные этим сеансом {count} сеансов подчинённых агентов также будут удалены. Это действие нельзя отменить.',
                 'confirm.action': 'Удалить',
                 'confirm.cancel': 'Отмена',
                 'confirm.close': 'Закрыть',
@@ -150,12 +191,16 @@ window.__ModuleLoader__.load({
                 'notice.deleted': 'Сеанс удалён.',
                 'notice.partial': 'Сеанс удалён, но не удалось удалить {count} сеансов подчинённых агентов: {message}',
                 'notice.failed': 'Не удалось удалить сеанс: {message}',
+                'error.unknown': 'Не удалось удалить сеанс.',
             },
             pt: {
                 'menu.deleteSession': 'Excluir sessão',
                 'confirm.title': 'Excluir esta sessão?',
                 'confirm.description': '“{title}” e todo o seu histórico de conversa serão excluídos permanentemente. Isso não pode ser desfeito.',
-                'confirm.subagents': 'As {count} sessões de subagente que ela iniciou também serão excluídas. Isso não pode ser desfeito.',
+                'confirm.descriptionUntitled': 'Esta sessão e todo o seu histórico de conversa serão excluídos permanentemente. Isso não pode ser desfeito.',
+                'confirm.id': 'ID da sessão',
+                'confirm.subagents.one': '{count} sessão de subagente iniciada por esta sessão também será excluída. Isso não pode ser desfeito.',
+                'confirm.subagents.other': '{count} sessões de subagente iniciadas por esta sessão também serão excluídas. Isso não pode ser desfeito.',
                 'confirm.action': 'Excluir',
                 'confirm.cancel': 'Cancelar',
                 'confirm.close': 'Fechar',
@@ -163,6 +208,7 @@ window.__ModuleLoader__.load({
                 'notice.deleted': 'Sessão excluída.',
                 'notice.partial': 'Sessão excluída, mas não foi possível excluir {count} sessões de subagente: {message}',
                 'notice.failed': 'Não foi possível excluir a sessão: {message}',
+                'error.unknown': 'Não foi possível excluir a sessão.',
             },
             // Vietnamese. The Harness's own Vietnamese terminology, matching the
             // community `@dinhdev666/dsh-vi-pack`: a session is a "phiên" (never
@@ -172,7 +218,10 @@ window.__ModuleLoader__.load({
                 'menu.deleteSession': 'Xóa phiên',
                 'confirm.title': 'Xóa phiên này?',
                 'confirm.description': '“{title}” và toàn bộ lịch sử hội thoại của phiên sẽ bị xóa vĩnh viễn. Không thể hoàn tác thao tác này.',
-                'confirm.subagents': '{count} phiên agent con do phiên này tạo ra cũng sẽ bị xóa theo. Không thể hoàn tác.',
+                'confirm.descriptionUntitled': 'Phiên này và toàn bộ lịch sử hội thoại của phiên sẽ bị xóa vĩnh viễn. Không thể hoàn tác thao tác này.',
+                'confirm.id': 'ID phiên',
+                'confirm.subagents.one': '{count} phiên agent con do phiên này tạo ra cũng sẽ bị xóa theo. Không thể hoàn tác.',
+                'confirm.subagents.other': '{count} phiên agent con do phiên này tạo ra cũng sẽ bị xóa theo. Không thể hoàn tác.',
                 'confirm.action': 'Xóa',
                 'confirm.cancel': 'Hủy',
                 'confirm.close': 'Đóng',
@@ -180,6 +229,7 @@ window.__ModuleLoader__.load({
                 'notice.deleted': 'Đã xóa phiên.',
                 'notice.partial': 'Đã xóa phiên, nhưng không xóa được {count} phiên agent con: {message}',
                 'notice.failed': 'Không thể xóa phiên: {message}',
+                'error.unknown': 'Không thể xóa phiên.',
             },
         };
         /**
@@ -285,6 +335,14 @@ window.__ModuleLoader__.load({
             // extra line instead of guessing a number.
             const [descendants, setDescendants] = React.useState(undefined);
             const dialogRef = React.useRef(null);
+            // The menu hands over the row's raw title, which the Host leaves undefined
+            // or empty until a title has been generated. That blank is what turned
+            // into a bare `“”` in the description; the session id is what the host's
+            // own delete path falls back to, and it names nothing the user reads in
+            // the sidebar. So a blank title selects the title-less sentence and the
+            // dialog identifies the session in a separate id line instead.
+            const title = (request.displayTitle ?? '').trim();
+            const untitled = title === '';
             // Ask before the user decides: a session that started subagents takes them
             // with it, and that belongs in the confirmation, not in the receipt.
             React.useEffect(() => {
@@ -339,6 +397,15 @@ window.__ModuleLoader__.load({
                 root.addEventListener('keydown', onKeyDown);
                 return () => { root.removeEventListener('keydown', onKeyDown); };
             }, []);
+            // Report a failure in both places the user looks: the dialog keeps it next
+            // to the disabled-in-place confirm button, and the notice carries it to
+            // the corner of the window. A Host that answers with no error text gets
+            // the translated generic sentence rather than a bare English placeholder.
+            const fail = (message) => {
+                const text = message ?? t('error.unknown');
+                setError(text);
+                notify(message === undefined ? text : t('notice.failed', { message }), false);
+            };
             const confirm = () => {
                 setBusy(true);
                 setError(null);
@@ -349,7 +416,10 @@ window.__ModuleLoader__.load({
                         // said out loud rather than buried in a success notice.
                         const failed = (answer.descendants ?? []).filter((entry) => entry.ok === false);
                         if (failed.length > 0) {
-                            const ids = failed.map((entry) => entry.id).join(', ');
+                            // A wide cascade would otherwise put a dozen ids in one toast: the
+                            // count is the message, the first few ids are the evidence.
+                            const listed = failed.slice(0, 3).map((entry) => entry.id);
+                            const ids = failed.length > listed.length ? `${listed.join(', ')}, …` : listed.join(', ');
                             notify(t('notice.partial', { count: failed.length, message: ids }), false);
                         }
                         else {
@@ -358,14 +428,10 @@ window.__ModuleLoader__.load({
                         onSettle();
                         return;
                     }
-                    const message = answer.error ?? 'the session could not be deleted';
-                    setError(message);
-                    notify(t('notice.failed', { message }), false);
+                    fail(answer.error);
                 }, (reason) => {
                     setBusy(false);
-                    const message = reason instanceof Error ? reason.message : String(reason);
-                    setError(message);
-                    notify(t('notice.failed', { message }), false);
+                    fail(reason instanceof Error ? reason.message : String(reason));
                 });
             };
             return h('div', {
@@ -388,10 +454,16 @@ window.__ModuleLoader__.load({
                 'aria-label': t('confirm.close'),
                 disabled: busy,
                 onClick: close,
-            }, '×')), h('p', { className: 'dsh-purge-session__description', id: 'dsh-purge-session-description' }, t('confirm.description', { title: request.displayTitle })), 
+            }, '×')), 
+            // The description names the session when it has a name, and states the
+            // same consequence without one when it does not. The id line under it
+            // is what stands in for the missing name: the same identifier the
+            // Session menu offers to copy, shown in the code font and trimmed with
+            // an ellipsis because a UUID outruns the dialog width.
+            h('div', { className: 'dsh-purge-session__intro' }, h('p', { className: 'dsh-purge-session__description', id: 'dsh-purge-session-description' }, untitled ? t('confirm.descriptionUntitled') : t('confirm.description', { title })), untitled ? h('p', { className: 'dsh-purge-session__meta' }, h('span', { className: 'dsh-purge-session__meta-label' }, t('confirm.id')), h('code', { className: 'dsh-purge-session__meta-value', title: request.sessionId }, request.sessionId)) : null, 
             // Only when the Host counted descendants: a session that started no
             // subagent says nothing extra, so the common case stays one sentence.
-            descendants === undefined ? null : h('p', { className: 'dsh-purge-session__description dsh-purge-session__descendants' }, t('confirm.subagents', { count: descendants })), error === null && !busy ? null : h('div', { className: 'dsh-purge-session__body' }, busy ? h('p', { className: 'dsh-purge-session__pending', role: 'status' }, t('confirm.pending')) : null, error === null ? null : h('p', { className: 'dsh-purge-session__error', role: 'alert' }, error)), h('div', { className: 'dsh-purge-session__footer' }, h('button', {
+            descendants === undefined ? null : h('p', { className: 'dsh-purge-session__description dsh-purge-session__descendants' }, t(descendants === 1 ? 'confirm.subagents.one' : 'confirm.subagents.other', { count: descendants }))), error === null && !busy ? null : h('div', { className: 'dsh-purge-session__body' }, busy ? h('p', { className: 'dsh-purge-session__pending', role: 'status' }, t('confirm.pending')) : null, error === null ? null : h('p', { className: 'dsh-purge-session__error', role: 'alert' }, error)), h('div', { className: 'dsh-purge-session__footer' }, h('button', {
                 type: 'button',
                 className: 'dsh-purge-session__button',
                 disabled: busy,
@@ -512,6 +584,15 @@ window.__ModuleLoader__.load({
   outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, #4a65e8));
   outline-offset: 2px;
 }
+/* The description, the id line that stands in for a missing title, and the
+   descendant line form one stack, so the 8px between them does not become a
+   second 20px gap in the dialog's own column. */
+.dsh-purge-session__intro {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
 .dsh-purge-session__description {
   margin: 0;
   padding: 0 24px;
@@ -520,10 +601,31 @@ window.__ModuleLoader__.load({
   font-weight: 400;
   color: var(--dsw-alias-label-secondary, #555);
 }
-/* The second paragraph only appears when descendants were counted, so it needs
-   the gap the first paragraph never has to make. */
-.dsh-purge-session__descendants {
-  margin-top: 8px;
+/* An untitled session has no name to quote, so the id says which session is
+   about to go. It is secondary, one step quieter than the description, and it
+   never wraps: a UUID would push the dialog wider than 440px. */
+.dsh-purge-session__meta {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 0 24px;
+  font-size: 12px;
+  line-height: 18px;
+}
+.dsh-purge-session__meta-label {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary, #777));
+}
+.dsh-purge-session__meta-value {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-family: var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary, #555);
 }
 .dsh-purge-session__body {
   display: flex;
@@ -666,8 +768,12 @@ window.__ModuleLoader__.load({
                     const pending = props.useStore((state) => state);
                     if (pending === null || pending === undefined || pending.sessionId === undefined)
                         return null;
+                    // The row's title goes through as it arrived. Substituting the session
+                    // id here is what put a UUID (or, for an empty title, nothing at all)
+                    // inside the description's quotes; the dialog decides what to say
+                    // about a session that has no name yet.
                     return h(ConfirmDialog, {
-                        request: { sessionId: pending.sessionId, displayTitle: pending.displayTitle ?? pending.sessionId },
+                        request: { sessionId: pending.sessionId, displayTitle: pending.displayTitle },
                         t: props.t,
                         notify: props.notify,
                         onSettle: () => { instance.actions.settle(); },

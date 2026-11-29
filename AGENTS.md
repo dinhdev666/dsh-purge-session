@@ -227,6 +227,39 @@ The destructive button follows `dsh-client-ui-workspace/src/client/rows/Workspac
 an **outline** button that is error-coloured only while enabled
 (`:not(:disabled) { color: var(--dsw-alias-state-error-primary) }`).
 
+### A session with no title yet (a real trap)
+
+The context-menu target carries the row's **raw** title:
+`getTriggerProps({ kind: 'session', value: { sessionId: node.id, displayTitle: row.title } })`
+in `dsh-client-ui-workspace/src/client/rows/Rows.tsx`. That is not the row's
+label — the row paints `node.title || t('session.untitled')` (`displayTitle()` in
+the same file). So an untitled session reaches this dialog with `displayTitle`
+`undefined` or `''`, and `t('confirm.description', { title })` then rendered a
+bare `“”`. Falling back to the session id (what ui-workspace's own archive
+confirmation does: `…?.displayTitle ?? sessionId`) only moves the problem: it
+puts a UUID inside the quotes, which names nothing the user can find in the
+sidebar.
+
+The dialog therefore has two description keys. A blank or whitespace-only title
+selects `confirm.descriptionUntitled` — the same warning with no name to quote —
+and the dialog adds a dimmed `confirm.id` line with the id in the code font,
+ellipsised with an ellipsis, so the dialog still says *which* session is about to
+go. A titled session shows the quoted name and no id line. Do not "simplify" this
+by substituting the id into `{title}`; the id belongs in its own line, not in the
+sentence.
+
+Two more content rules the same review settled:
+
+- `confirm.subagents.one` / `.other` replace the old `{count} … session(s)`. The
+  host splits plurals the same way (`sessions.count.one/.other`), so one nested
+  session never reads as "1 subagent session(s)". The chosen key is decided at
+  render time from the count the preview answered.
+- A Host answer with no `error` string must not surface an English placeholder.
+  `error.unknown` is the translated sentence; the inline error shows it alone and
+  the notice shows it alone, while a real host reason keeps the
+  `notice.failed` `{message}` wrapper. `notice.partial` lists at most three
+  surviving ids before `…`, because the count is the message.
+
 ### Every theme token you name must exist (a real trap)
 
 The first version of this dialog used `--dsw-alias-bg-overlay` as its surface.
@@ -346,10 +379,10 @@ Rules, all verified against the shipped code and the reference projects:
 
 The dialog asks the Host first: `POST /api/dsh-purge-session/preview?sessionId=…`
 answers `{ ok, total, descendants: [{ id, depth }] }`, and the confirmation adds
-one line — "N subagent sessions started by this session will be deleted too.
-This cannot be undone." — only when `total > 0`. The preview is an improvement,
-never a precondition: if the route is missing or fails, the dialog simply shows
-no extra line and the purge still runs.
+one line — "N subagent sessions started by this session will be deleted with it.
+This cannot be undone." (`confirm.subagents.one/.other`) — only when
+`total > 0`. The preview is an improvement, never a precondition: if the route is
+missing or fails, the dialog simply shows no extra line and the purge still runs.
 
 ### The order is the whole fix
 

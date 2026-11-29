@@ -113,11 +113,14 @@ page load picks up.
 ### Sidebar
 
 Right-click a session in the left sidebar and choose **Delete session** (in
-Vietnamese: **Xóa phiên**). A confirmation dialog names the session, warns that
-the action is permanent, and — when the session started subagent sessions — says
-how many of them go with it. Confirm to delete; Cancel or Escape to back out. A
-click on the backdrop does *not* dismiss the dialog, because the action cannot be
-undone.
+Vietnamese: **Xóa phiên**). A confirmation dialog names the session and warns
+that the action is permanent. A session that has not been titled yet has no name
+to show, so the dialog states the same warning without one and prints the session
+id underneath — the same identifier the Session menu offers to copy — instead of
+quoting an empty name. When the session started subagent sessions, the dialog
+also says how many of them go with it. Confirm to delete; Cancel or Escape to
+back out. A click on the backdrop does *not* dismiss the dialog, because the
+action cannot be undone.
 
 A session with running work is stopped first, and its pending writes are drained
 *before* the log is unlinked, so a late flush cannot re-create what the purge
