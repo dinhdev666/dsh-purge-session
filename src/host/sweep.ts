@@ -79,7 +79,10 @@ export async function sweepOrphanedCheckpoints(
   options: { minAgeMs?: number; dryRun?: boolean } = {},
 ): Promise<OrphanSweepReport> {
   const minAgeMs = typeof options.minAgeMs === 'number' ? options.minAgeMs : 24 * 60 * 60 * 1000
-  const dryRun = options.dryRun === true
+  // A dry run is the default: a checkpoint is a copy of a deleted conversation,
+  // so an omitted option must report rather than destroy. Only an explicit
+  // `dryRun: false` removes anything.
+  const dryRun = options.dryRun !== false
   const sessions = sessionsService(ctx)
   const known = await knownSessionSegments(ctx)
   const orphans: string[] = []
