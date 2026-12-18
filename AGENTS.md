@@ -601,9 +601,14 @@ The house style is a gradient body plus a white stroked mark on top:
 - no `<text>`, `<script>`, `<style>`, `<image>`, or `foreignObject`; gradient
   ids are unique and plugin-scoped.
 
-`icon.svg` here follows `@deepseek-ai/dsh-deepseek-chat-import` — the same
-chat-bubble geometry, gradient and accent — because it is the closest subject
-in the shipped set. Verify any icon change by rendering it:
+`icon.svg` is a gradient trash can with three white ribs and a flat cyan
+lid/handle. It deliberately does not reuse the old chat-bubble-plus-X motif: an
+X reads as **Close**, and copying `@deepseek-ai/dsh-deepseek-chat-import`'s
+bubble made two plugin rows look like the same feature. The trash-can subject
+names permanent deletion, while the blue gradient, rounded 2.5-unit strokes and
+transparent canvas keep it beside the shipped set. Judge an icon change at the
+Plugin Manager's real sizes — 36 px inside a 48 px card and 30 px inside a 40 px
+row — on both themes, then render it:
 
 ```powershell
 python tools/render-svg.py icon.svg icon-preview.png
