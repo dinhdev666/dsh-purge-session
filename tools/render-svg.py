@@ -1,8 +1,9 @@
 """Rasterize one SVG file to PNG, for eyeballing a plugin icon.
 
 The Harness ships no SVG rasterizer, so this flattens the path data itself.
-It handles only what the plugin icons use: M/L/H/V/C/Z, linear gradients on a
-single filled path, and white stroked paths.
+It handles only what the plugin icons use: M/L/H/V/C/Z, user-space linear
+gradients with opacity on filled paths, and solid-colour stroked paths with
+round caps.
 
     python tools/render-svg.py <icon.svg> <out.png>
 """
@@ -113,7 +114,24 @@ def hex_to_rgb(value):
 
 
 def mix(first, second, ratio):
+    ratio = max(0.0, min(1.0, ratio))
     return tuple(int(round(first[i] + (second[i] - first[i]) * ratio)) for i in range(3))
+
+
+def gradient_colour(gradient, x, y):
+    """Sample a user-space linear gradient at one SVG point."""
+    x1, y1 = gradient["x1"], gradient["y1"]
+    x2, y2 = gradient["x2"], gradient["y2"]
+    dx, dy = x2 - x1, y2 - y1
+    length_squared = dx * dx + dy * dy
+    ratio = ((x - x1) * dx + (y - y1) * dy) / length_squared if length_squared else 0.0
+    ratio = max(0.0, min(1.0, ratio))
+    stops = gradient["stops"]
+    for (offset_a, colour_a), (offset_b, colour_b) in zip(stops, stops[1:]):
+        if ratio <= offset_b:
+            span = offset_b - offset_a
+            return mix(colour_a, colour_b, (ratio - offset_a) / span if span else 0.0)
+    return stops[-1][1]
 
 
 def render(source_path, output_path, scale=6, supersample=8):
@@ -123,37 +141,51 @@ def render(source_path, output_path, scale=6, supersample=8):
     pen = ImageDraw.Draw(canvas)
 
     gradients = {}
-    for match in re.finditer(
-        r'<linearGradient[^>]*id="([^"]+)"[^>]*>(.*?)</linearGradient>', src, re.S
-    ):
-        gradients[match.group(1)] = [
-            hex_to_rgb(value) for value in re.findall(r'stop-color="([^"]+)"', match.group(2))
-        ]
+    for match in re.finditer(r'<linearGradient\b([^>]*)>(.*?)</linearGradient>', src, re.S):
+        attrs = dict(re.findall(r'([\w:-]+)="([^"]+)"', match.group(1)))
+        stops = []
+        for stop in re.finditer(r'<stop\b([^>]*)/?>', match.group(2)):
+            stop_attrs = dict(re.findall(r'([\w:-]+)="([^"]+)"', stop.group(1)))
+            offset = stop_attrs.get("offset", "0")
+            stops.append((
+                float(offset[:-1]) / 100.0 if offset.endswith("%") else float(offset),
+                hex_to_rgb(stop_attrs["stop-color"]),
+            ))
+        if attrs.get("gradientUnits", "objectBoundingBox") == "userSpaceOnUse" and stops:
+            gradients[attrs["id"]] = {
+                "x1": float(attrs.get("x1", "0")),
+                "y1": float(attrs.get("y1", "0")),
+                "x2": float(attrs.get("x2", "36")),
+                "y2": float(attrs.get("y2", "0")),
+                "stops": sorted(stops),
+            }
 
     for match in re.finditer(
         r'<path\b[^>]*?d="([^"]+)"[^>]*?fill="url\(#([^)]+)\)"[^>]*?/?>', src, re.S
     ):
-        stops = gradients.get(match.group(2))
-        if not stops or len(stops) < 2:
+        gradient = gradients.get(match.group(2))
+        if not gradient or len(gradient["stops"]) < 2:
             continue
         points = [
             (x * supersample, y * supersample)
             for sub in parse_path(match.group(1))
             for x, y in sub
         ]
+        opacity_match = re.search(r'fill-opacity="([\d.]+)"', match.group(0))
+        opacity = float(opacity_match.group(1)) if opacity_match else 1.0
+        alpha = max(0, min(255, int(round(255 * opacity))))
         mask = Image.new("L", canvas.size, 0)
         ImageDraw.Draw(mask).polygon(points, fill=255)
         xs = [p[0] for p in points]
         ys = [p[1] for p in points]
         x0, y0, x1, y1 = int(min(xs)), int(min(ys)), int(max(xs)), int(max(ys))
-        width = max(1.0, x1 - x0)
-        height = max(1.0, y1 - y0)
-        paint = Image.new("RGBA", canvas.size)
+        paint = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
         pixels = paint.load()
         for yy in range(y0, y1 + 1):
             for xx in range(x0, x1 + 1):
-                ratio = (xx - x0) / width * 0.5 + (yy - y0) / height * 0.5
-                pixels[xx, yy] = mix(stops[0], stops[-1], max(0.0, min(1.0, ratio))) + (255,)
+                pixels[xx, yy] = gradient_colour(
+                    gradient, xx / supersample, yy / supersample
+                ) + (alpha,)
         canvas.paste(paint, (0, 0), mask)
 
     for match in re.finditer(
@@ -161,17 +193,16 @@ def render(source_path, output_path, scale=6, supersample=8):
         src,
         re.S,
     ):
-        points = [
-            (x * supersample, y * supersample)
-            for sub in parse_path(match.group(1))
-            for x, y in sub
-        ]
-        pen.line(
-            points,
-            fill=hex_to_rgb(match.group(2)) + (255,),
-            width=max(1, int(float(match.group(3)) * supersample)),
-            joint="curve",
-        )
+        colour = hex_to_rgb(match.group(2)) + (255,)
+        width = max(1, int(round(float(match.group(3)) * supersample)))
+        round_caps = 'stroke-linecap="round"' in match.group(0)
+        for sub in parse_path(match.group(1)):
+            points = [(x * supersample, y * supersample) for x, y in sub]
+            pen.line(points, fill=colour, width=width, joint="curve")
+            if round_caps and points:
+                radius = width / 2.0
+                for x, y in (points[0], points[-1]):
+                    pen.ellipse((x - radius, y - radius, x + radius, y + radius), fill=colour)
 
     canvas.resize((size * scale, size * scale), Image.LANCZOS).save(output_path)
     return output_path
