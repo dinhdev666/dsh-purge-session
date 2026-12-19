@@ -53,9 +53,9 @@ interface DshSessionsService {
   get(id: string): DshSession | undefined
   list(): DshSession[]
   /** Dispatch the awaited `session/flush` checkpoint for one session. */
-  flush(session: DshSession): Promise<boolean>
+  flush?(session: DshSession): Promise<boolean>
   /** Remove one exact entered record and emit its paired `session/disposed`. */
-  detachEntered(entry: DshSessionEntry): void
+  detachEntered?(entry: DshSessionEntry): void
 }
 
 /** One entered record in the agent registry (`ctx.agents.store`). */
@@ -76,7 +76,7 @@ interface DshAgent {
 interface DshAgentsService {
   readonly store?: Map<string, DshAgentEntry>
   get(id: string): DshAgent | undefined
-  detachEntered(entry: DshAgentEntry): void
+  detachEntered?(entry: DshAgentEntry): void
 }
 
 /**
@@ -215,15 +215,16 @@ interface DshToolsService {
 }
 
 /**
- * The Cordis context a plugin is handed. Only the members both halves use are
- * declared; every service access is optional by construction.
+ * The Cordis context the Host half is handed. Only the members the Host uses
+ * are declared; every service access is optional by construction, and the
+ * optional members below are guarded at runtime before they are called.
  */
 interface DshContext {
-  logger: {
-    warn(message: string, ...rest: unknown[]): void
+  logger?: {
+    warn?(message: string, ...rest: unknown[]): void
   }
   effect(callback: () => unknown, label?: string): () => void
-  emit(event: string, ...args: unknown[]): unknown
+  emit?(event: string, ...args: unknown[]): unknown
   parallel?(event: string, payload: unknown): Promise<unknown>
   get(service: string): unknown
 }

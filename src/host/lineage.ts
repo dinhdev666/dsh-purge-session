@@ -22,7 +22,7 @@ import { sessionPersistenceService, sessionQueryService, sessionsService, subage
 const MAX_DESCENDANT_DEPTH = 32
 
 /** One session found below the requested one, with the depth it was found at. */
-export interface DescendantRef {
+interface DescendantRef {
   id: string
   depth: number
 }

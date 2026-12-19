@@ -62,7 +62,7 @@ export function toolsService(ctx: DshContext): DshToolsService | undefined {
 }
 
 /** The live store record for one session, once located. */
-export interface LiveSession {
+interface LiveSession {
   sessions: DshSessionsService | undefined
   store: Map<string, DshSessionEntry> | undefined
   key: string | undefined

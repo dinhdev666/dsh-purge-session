@@ -266,13 +266,14 @@ window.__ModuleLoader__.load({
         /**
          * POST one exact route with the session identity as its only argument.
          *
-         * Both routes answer JSON. A body that is not JSON at all — a proxy error
-         * page, an empty 500 — is reported as the status text instead of throwing,
-         * so the dialog always has something to show.
+         * Both routes are asked to answer JSON, but this helper never throws on a
+         * decode failure: `answer` is `undefined` when the body was not JSON (a
+         * proxy error page, an empty 500). Each caller below decides how to turn
+         * that and the HTTP status into its own answer.
          *
          * @param route - browser-relative route below `/api`.
          * @param sessionId - Session identity the request is about.
-         * @returns the response and its decoded body, or `undefined` when it was not JSON.
+         * @returns the response and its decoded body, with `answer` undefined when it was not JSON.
          */
         async function postRoute(route, sessionId) {
             const url = new URL(`${route}?${new URLSearchParams({ sessionId }).toString()}`, document.baseURI);
@@ -284,7 +285,8 @@ window.__ModuleLoader__.load({
          * Ask the Host to delete one session.
          *
          * @param sessionId - Session identity to remove.
-         * @returns the Host's JSON answer.
+         * @returns the usable Host answer; a non-JSON body or an HTTP failure without
+         * its own `ok: false` answer becomes an `HTTP <status>` failure.
          */
         async function purgeSession(sessionId) {
             const { response, answer } = await postRoute(PURGE_ROUTE, sessionId);
@@ -300,7 +302,8 @@ window.__ModuleLoader__.load({
          * The answer decides whether the dialog carries the extra warning, so a Host
          * that does not serve the preview route (an older bundle) simply yields no
          * count and the dialog stays as it was: the preview is an improvement, never
-         * a precondition for deleting.
+         * a precondition for deleting. A failed request or a malformed answer is
+         * deliberately indistinguishable from "no descendants to report".
          *
          * @param sessionId - Session identity the user is about to delete.
          * @returns the descendant count, or `undefined` when it cannot be read.
@@ -325,7 +328,7 @@ window.__ModuleLoader__.load({
          * only, so it follows the application's light and dark themes.
          *
          * @param props - the pending request, the settlement callback, the locale seat, and the notice channel.
-         * @returns the dialog element, or nothing while no request is pending.
+         * @returns the dialog element; the overlay callback decides whether a request is pending.
          */
         function ConfirmDialog({ request, t, onSettle, notify }) {
             const [busy, setBusy] = React.useState(false);
@@ -337,10 +340,11 @@ window.__ModuleLoader__.load({
             const dialogRef = React.useRef(null);
             // The menu hands over the row's raw title, which the Host leaves undefined
             // or empty until a title has been generated. That blank is what turned
-            // into a bare `“”` in the description; the session id is what the host's
-            // own delete path falls back to, and it names nothing the user reads in
-            // the sidebar. So a blank title selects the title-less sentence and the
-            // dialog identifies the session in a separate id line instead.
+            // into a bare `“”` in the description; the host's own archive
+            // confirmation falls back to the session id there, but a UUID names
+            // nothing the user reads in the sidebar. So a blank title selects the
+            // title-less sentence and the dialog identifies the session in a
+            // separate id line instead.
             const title = (request.displayTitle ?? '').trim();
             const untitled = title === '';
             // Ask before the user decides: a session that started subagents takes them
@@ -406,6 +410,15 @@ window.__ModuleLoader__.load({
                 setError(text);
                 notify(message === undefined ? text : t('notice.failed', { message }), false);
             };
+            // A successful purge is announced by the Host, not refreshed from here:
+            // the Host emits `api-session/removed`, one of the forwarded Remote
+            // events, and the client's Session manager removes the row itself
+            // (`handleSessionRemoved` -> `recordMutation` `{ kind: 'remove' }`). Do
+            // NOT "also" pull the list afterwards (`sessions.refresh()`): the Host's
+            // list is the union of durable logs and the sessions it still holds
+            // resident (`session-query`'s `listSessions`), so a pull would put back
+            // the row of a session the app still has open in memory — the exact "it
+            // only moved to Ungrouped" symptom, recreated by the fix.
             const confirm = () => {
                 setBusy(true);
                 setError(null);
@@ -711,16 +724,6 @@ window.__ModuleLoader__.load({
                 const instance = request.create();
                 const shared = { ...request, create: () => instance };
                 const t = ctx.locale.bind(NS);
-                // This window's Session list learns about a purge from the Host, not
-                // from here: the Host emits `api-session/removed`, one of the forwarded
-                // Remote events, and the client's Session manager applies it by
-                // removing the row (`handleSessionRemoved` -> `recordMutation`
-                // `{ kind: 'remove' }`). Do NOT "also" pull the list afterwards
-                // (`sessions.refresh()`): the Host's list is the union of durable logs
-                // and the sessions it still holds resident (`session-query`'s
-                // `listSessions`), so a pull would put back the row of a session the
-                // app still has open in memory — the exact "it only moved to Ungrouped"
-                // symptom, recreated by the fix.
                 // One style element, owned by this plugin and removed when it unloads.
                 const style = document.createElement('style');
                 style.setAttribute('data-plugin', '@dinhdev666/dsh-purge-session');

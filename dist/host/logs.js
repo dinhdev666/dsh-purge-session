@@ -1,10 +1,11 @@
 /**
- * DSH Purge Session — the on-disk artifacts of one session.
+ * DSH Purge Session — the durable session log.
  *
- * Two things are durable per session and both must go: the log directory the
- * JSONL backend writes, and the derived projection checkpoint the cache keeps.
- * Everything here removes those for a session whose identity is already known;
- * the repair sweep for checkpoints whose session is gone lives in `sweep.ts`.
+ * The JSONL backend stores one directory per session, named after the recorded
+ * working directory and the encoded session identity. Everything here finds and
+ * removes those directories for a session whose identity is already known; the
+ * derived projection checkpoint lives in `checkpoints.ts`, and the repair sweep
+ * for checkpoints whose session is gone lives in `sweep.ts`.
  *
  * ## A path is a candidate, never the answer
  *
@@ -25,10 +26,8 @@
  */
 import { rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import { dshHome, encodeSegment, listJsonDocuments, listProjectDirectories, projectKey, projectionRoot, sessionDir, sessionIdVariants, } from './paths.js';
-import { projectionCacheService } from './services.js';
+import { dshHome, encodeSegment, listDirectories, sessionDir, sessionIdVariants, } from './paths.js';
 import { DRAIN_SETTLE_MS, sleep } from './wait.js';
-import { warn } from './errors.js';
 /** How many times the purge re-sweeps for a log directory a late drain re-created. */
 const SWEEP_ATTEMPTS = 3;
 /**
@@ -55,7 +54,7 @@ export async function sessionLogCandidates(header, variants) {
         for (const id of sessionIdVariants(headerId ?? variants[0]))
             candidates.add(sessionDir(root, header.cwd, id));
     }
-    const projects = await listProjectDirectories(root);
+    const projects = await listDirectories(root);
     for (const variant of variants) {
         const segment = encodeSegment(variant);
         for (const project of projects)
@@ -130,77 +129,6 @@ export async function deleteSessionLog(id, header, variants) {
     }
     if (failures.length > 0) {
         throw new Error(`could not remove every session directory for "${id}": ${failures.join('; ')}`);
-    }
-    return removed;
-}
-/**
- * Every checkpoint file in the cache directory that belongs to one session.
- *
- * The scan also catches the transitional `--<id>--` spelling an older plugin
- * generation left behind, so a purge cleans it too.
- *
- * @param variants - candidate identities.
- * @returns absolute file paths, in directory order.
- */
-async function checkpointFiles(variants) {
-    const segments = new Set();
-    for (const variant of variants) {
-        segments.add(`${encodeSegment(variant)}.json`);
-        segments.add(`${encodeSegment(projectKey(variant))}.json`);
-    }
-    const documents = await listJsonDocuments(projectionRoot());
-    return documents
-        .filter((document) => segments.has(document.name) && document.stats?.isFile() === true)
-        .map((document) => document.file);
-}
-/**
- * Delete the session's derived projection-cache checkpoint.
- *
- * The cache is a fold shortcut, never an authority, so a leftover row is inert
- * — but it holds a copy of the folded conversation text, the title, and the
- * turn outline, so a complete purge removes it. The checkpoint is dropped
- * through the storage domain that owns it, which is the only way that clears
- * the in-memory table and the file together: deleting the file alone leaves
- * the row resident, and the cache re-publishes it on the next checkpoint
- * (`turn/end`, session creation, or the throttle) or on the session's disposal.
- *
- * The file path is the fallback for a profile where the domain is not
- * reachable. It is not built from the id alone: the directory is scanned for
- * every `<segment>.json` whose decoded name matches the id, because a
- * checkpoint may have been written under a different spelling of the same
- * identity (a bare UUID and its `session-`-prefixed form are the two DSH
- * mints) and a purged session must not leave either behind.
- *
- * @param ctx - Host context.
- * @param variants - candidate identities.
- * @returns whether at least one checkpoint row or file was present and removed.
- */
-export async function deleteProjectionCheckpoint(ctx, variants) {
-    let removed = false;
-    const table = projectionCacheService(ctx)?.table;
-    if (table !== undefined && typeof table.delete === 'function') {
-        for (const variant of variants) {
-            try {
-                if (await table.delete(variant) === true)
-                    removed = true;
-            }
-            catch (error) {
-                warn(ctx, `could not drop the projection checkpoint for "${variant}"`, error);
-            }
-        }
-    }
-    for (const file of await checkpointFiles(variants)) {
-        try {
-            // `rm` with `force` succeeds for an absent file, so presence was
-            // established by the scan: the report distinguishes "removed" from "was
-            // not there", and the caller uses that to tell a real purge from an
-            // unknown id.
-            await rm(file, { force: true });
-            removed = true;
-        }
-        catch (error) {
-            warn(ctx, `could not remove the projection checkpoint file "${file}"`, error);
-        }
     }
     return removed;
 }
