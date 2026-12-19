@@ -31,9 +31,10 @@ export function errorMessage(error) {
 /**
  * Report one non-fatal purge failure through the Host logger.
  *
- * Every step of a purge is best-effort except the removal itself, so each one
- * logs and continues. They all log the same way — the plugin prefix, what was
- * being done, then the reason — and that shape is what this helper holds, so a
+ * Most steps of a purge are best-effort except the removal itself: the ones
+ * whose failure is worth a line log and continue through this helper, while
+ * deliberate control-flow catches stay silent. Every reported line has the
+ * same shape — the plugin prefix, what was being done, then the reason — so a
  * new step cannot invent a second format. A Host with no logger, or a logger
  * without `warn`, simply drops the line: a missing log channel must never fail
  * a deletion that had already decided to proceed.

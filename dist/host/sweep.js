@@ -13,19 +13,21 @@
 import { rm } from 'node:fs/promises';
 import { basename } from 'node:path';
 import { headerOf } from './lineage.js';
-import { decodeSegment, dshHome, encodeSegment, listDirectories, listJsonDocuments, listProjectDirectories, projectionRoot, sessionIdVariants } from './paths.js';
+import { decodeSegment, dshHome, encodeSegment, listDirectories, listJsonDocuments, projectionRoot, sessionIdVariants } from './paths.js';
 import { projectionCacheService, sessionPersistenceService, sessionsService } from './services.js';
 import { warn } from './errors.js';
 /**
- * Every session identity that still has a log directory on disk, as encoded
- * segments, so the sweep can tell a live session from a leftover.
+ * Every session identity known to have a durable log, as encoded segments: the
+ * directories actually found under the sessions root, plus identities the
+ * persistence backend lists without relying on that directory layout. The
+ * sweep uses this set to tell a live session from a leftover.
  *
  * @param ctx - Host context, for the persistence listing when it is available.
  * @returns the encoded session segments found under the sessions root.
  */
 async function knownSessionSegments(ctx) {
     const found = new Set();
-    for (const project of await listProjectDirectories(dshHome('sessions'))) {
+    for (const project of await listDirectories(dshHome('sessions'))) {
         for (const directory of await listDirectories(project))
             found.add(basename(directory));
     }
@@ -64,7 +66,8 @@ async function knownSessionSegments(ctx) {
  *
  * @param ctx - Host context, for the live-session and persistence lookups.
  * @param options - `minAgeMs` overrides the age guard; `dryRun` reports only.
- * @returns the orphaned checkpoint ids, and the ids that were removed.
+ * @returns the orphaned checkpoint ids, those removed, the older live ids kept
+ * by the store guard, and whether this was a dry run.
  */
 export async function sweepOrphanedCheckpoints(ctx, options = {}) {
     const minAgeMs = typeof options.minAgeMs === 'number' ? options.minAgeMs : 24 * 60 * 60 * 1000;

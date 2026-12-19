@@ -40,15 +40,16 @@
  * remove work nobody asked to delete.
  *
  * The modules around this one: `paths.ts` (the on-disk contract), `services.ts`
- * (the Cordis lookups), `lineage.ts` (the descendant walk), `artifacts.ts`
- * (the log and the checkpoint), `sweep.ts` (the orphan repair), `wait.ts` (the
- * bounded waits), `errors.ts` (what a failure is), `report.ts` (what an
- * operation answers).
+ * (the Cordis lookups), `lineage.ts` (the descendant walk), `logs.ts` (the
+ * durable log), `checkpoints.ts` (the derived checkpoint), `sweep.ts` (the
+ * orphan repair), `wait.ts` (the bounded waits), `errors.ts` (what a failure
+ * is), `report.ts` (what an operation answers).
  */
 
-import { deleteProjectionCheckpoint, deleteSessionLog, sessionLogCandidates, sweepSessionLog } from './artifacts.js'
+import { deleteProjectionCheckpoint } from './checkpoints.js'
 import { errorMessage, SessionNotFoundError, warn } from './errors.js'
 import { collectDescendants } from './lineage.js'
+import { deleteSessionLog, sessionLogCandidates, sweepSessionLog } from './logs.js'
 import { sessionIdVariants } from './paths.js'
 import type { DescendantPurge, PreviewReport, PurgeReport } from './report.js'
 import {

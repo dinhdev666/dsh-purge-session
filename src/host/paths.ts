@@ -66,6 +66,11 @@ function isReadable(ch: string): boolean {
   return ch !== '~' && /^[A-Za-z0-9._-]$/.test(ch)
 }
 
+/** Render one UTF-16 code unit as the backend's `~XXXX` escape. */
+function escapeCodeUnit(codeUnit: number): string {
+  return '~' + codeUnit.toString(16).toUpperCase().padStart(4, '0')
+}
+
 /**
  * Encode one path segment the way the shipped JSONL backend does: every code
  * unit outside `[A-Za-z0-9._-]` becomes `~XXXX` (uppercase hex, four digits).
@@ -83,7 +88,7 @@ export function encodeSegment(raw: string): string {
       out += ch
       continue
     }
-    out += '~' + raw.charCodeAt(i).toString(16).toUpperCase().padStart(4, '0')
+    out += escapeCodeUnit(raw.charCodeAt(i))
   }
   return out
 }
@@ -95,8 +100,6 @@ export function encodeSegment(raw: string): string {
  * escaped. Anything else is literal, so an unescaped name round-trips.
  */
 export function decodeSegment(encoded: string): string {
-  if (encoded === '~002E') return '.'
-  if (encoded === '~002E~002E') return '..'
   return encoded.replace(/~([0-9A-Fa-f]{4})/g, (_match, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)))
 }
 
@@ -117,7 +120,7 @@ export function projectKey(cwd: string): string {
       readable += ch
       separatorRun = false
     } else {
-      readable += '~' + cwd.charCodeAt(i).toString(16).toUpperCase().padStart(4, '0')
+      readable += escapeCodeUnit(cwd.charCodeAt(i))
       separatorRun = false
     }
   }
@@ -185,15 +188,8 @@ export async function listDirectories(dir: string): Promise<string[]> {
   }
 }
 
-/** The human-navigable project directories under the sessions root. */
-export async function listProjectDirectories(root: string): Promise<string[]> {
-  // An absent root means no sessions at all; every other I/O fault surfaces
-  // from the deletion attempt below instead of being swallowed here.
-  return listDirectories(root)
-}
-
 /** One JSON document found in a storage directory. */
-export interface JsonDocument {
+interface JsonDocument {
   /** Base name, including the `.json` extension. */
   readonly name: string
   /** Absolute path. */

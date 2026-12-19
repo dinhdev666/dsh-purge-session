@@ -21,7 +21,8 @@
  * | `host/paths.ts` | the on-disk contract: home, project key, session dir, checkpoint dir |
  * | `host/services.ts` | every Harness service, reached through `ctx.get` |
  * | `host/lineage.ts` | the session family: the descendant walk |
- * | `host/artifacts.ts` | the durable artifacts: the log directory and the projection checkpoint |
+ * | `host/logs.ts` | the durable session log: candidate directories, removal and re-sweeps |
+ * | `host/checkpoints.ts` | the derived projection checkpoint and its domain-level removal |
  * | `host/sweep.ts` | the opt-in repair sweep for orphaned checkpoints |
  * | `host/wait.ts` | the bounded waits every step races against |
  * | `host/errors.ts` | what a failure is, and how one is rendered |
@@ -46,7 +47,7 @@ export { SessionNotFoundError } from './host/errors.js';
  */
 export const inject = ['connection', 'tools'];
 /**
- * Register the purge route and the agent tools.
+ * Register the purge and preview routes, and the two agent tools.
  *
  * This plugin exports an object with `apply` and `inject` rather than a bare
  * function: the Loader unwraps a module's default export, which would discard
