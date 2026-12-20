@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import test from 'node:test'
 import {
   decodeSegment,
@@ -55,7 +55,9 @@ test('dshHome honours DSH_HOME and expands a leading tilde against the OS home',
   process.env.DSH_HOME = '~'
   assert.equal(dshHome('x'), join(homedir(), 'x'))
   process.env.DSH_HOME = '/tmp/dsh-home-explicit'
-  assert.equal(dshHome('a', 'b'), join('/tmp/dsh-home-explicit', 'a', 'b'))
+  // dshHome resolves the configured value against the current drive on Windows;
+  // derive the expectation the same way instead of assuming a POSIX root.
+  assert.equal(dshHome('a', 'b'), join(resolve('/tmp/dsh-home-explicit'), 'a', 'b'))
 })
 
 test('sessionDir uses _no-cwd when no working directory is recorded', () => {
