@@ -12,6 +12,15 @@ export const IDLE_TIMEOUT_MS = 15_000
 /** How long the purge waits for the store's dispose-time drain to settle. */
 export const DRAIN_SETTLE_MS = 250
 
+/**
+ * How long the purge keeps re-checking a detached session's log and checkpoint
+ * for late dispose-time writes. The store's `session/disposed` listeners start
+ * their drain and cache write without awaiting them, so a slow disk can land a
+ * write after the first settle; the bounded grace window gives those writes a
+ * chance to land and be swept again.
+ */
+export const DRAIN_GRACE_MS = 1000
+
 /** A promise that settles after `ms`, keeping the event loop alive until it does. */
 export function sleep(ms: number): Promise<void> {
   return new Promise<void>((settle) => { setTimeout(settle, ms) })

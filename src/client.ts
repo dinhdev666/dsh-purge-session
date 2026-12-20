@@ -70,9 +70,11 @@ window.__ModuleLoader__.load({
       'confirm.close': string
       'confirm.pending': string
       'notice.deleted': string
-      'notice.partial': string
+      'notice.partial.one': string
+      'notice.partial.other': string
       'notice.failed': string
       'error.unknown': string
+      'error.network': string
     }
 
     /** One message argument bag passed to a translated string. */
@@ -101,6 +103,8 @@ window.__ModuleLoader__.load({
     interface PurgeAnswer {
       ok?: boolean
       error?: string
+      /** Client-side classification when the Host could not be reached at all. */
+      code?: 'network'
       descendants?: { id: string; ok?: boolean }[]
     }
 
@@ -170,9 +174,11 @@ window.__ModuleLoader__.load({
         'confirm.close': 'Close',
         'confirm.pending': 'Deleting...',
         'notice.deleted': 'Session deleted.',
-        'notice.partial': 'Session deleted, but {count} subagent session(s) could not be removed: {message}',
+        'notice.partial.one': 'Session deleted, but {count} subagent session could not be removed: {message}',
+        'notice.partial.other': 'Session deleted, but {count} subagent sessions could not be removed: {message}',
         'notice.failed': 'Could not delete the session: {message}',
         'error.unknown': 'The session could not be deleted.',
+        'error.network': 'Could not reach the Host. Check your connection and try again.',
       },
       zh: {
         'menu.deleteSession': '删除会话',
@@ -187,9 +193,11 @@ window.__ModuleLoader__.load({
         'confirm.close': '关闭',
         'confirm.pending': '正在删除...',
         'notice.deleted': '会话已删除。',
-        'notice.partial': '会话已删除，但有 {count} 个智能体子会话无法删除：{message}',
+        'notice.partial.one': '会话已删除，但有 {count} 个智能体子会话无法删除：{message}',
+        'notice.partial.other': '会话已删除，但有 {count} 个智能体子会话无法删除：{message}',
         'notice.failed': '无法删除该会话：{message}',
         'error.unknown': '无法删除该会话。',
+        'error.network': '无法连接到 Host。请检查网络连接后重试。',
       },
       ja: {
         'menu.deleteSession': 'セッションを削除',
@@ -204,9 +212,11 @@ window.__ModuleLoader__.load({
         'confirm.close': '閉じる',
         'confirm.pending': '削除中...',
         'notice.deleted': 'セッションを削除しました。',
-        'notice.partial': 'セッションを削除しましたが、{count} 件のサブエージェントセッションを削除できませんでした: {message}',
+        'notice.partial.one': 'セッションを削除しましたが、{count} 件のサブエージェントセッションを削除できませんでした: {message}',
+        'notice.partial.other': 'セッションを削除しましたが、{count} 件のサブエージェントセッションを削除できませんでした: {message}',
         'notice.failed': 'セッションを削除できませんでした: {message}',
         'error.unknown': 'セッションを削除できませんでした。',
+        'error.network': 'Host に接続できませんでした。接続を確認して、もう一度お試しください。',
       },
       es: {
         'menu.deleteSession': 'Eliminar sesión',
@@ -221,9 +231,11 @@ window.__ModuleLoader__.load({
         'confirm.close': 'Cerrar',
         'confirm.pending': 'Eliminando...',
         'notice.deleted': 'Sesión eliminada.',
-        'notice.partial': 'Sesión eliminada, pero no se pudieron eliminar {count} sesiones de subagente: {message}',
+        'notice.partial.one': 'Sesión eliminada, pero no se pudo eliminar {count} sesión de subagente: {message}',
+        'notice.partial.other': 'Sesión eliminada, pero no se pudieron eliminar {count} sesiones de subagente: {message}',
         'notice.failed': 'No se pudo eliminar la sesión: {message}',
         'error.unknown': 'No se pudo eliminar la sesión.',
+        'error.network': 'No se pudo contactar con el Host. Comprueba tu conexión e inténtalo de nuevo.',
       },
       fr: {
         'menu.deleteSession': 'Supprimer la session',
@@ -238,9 +250,11 @@ window.__ModuleLoader__.load({
         'confirm.close': 'Fermer',
         'confirm.pending': 'Suppression...',
         'notice.deleted': 'Session supprimée.',
-        'notice.partial': 'Session supprimée, mais {count} sessions de sous-agent n\'ont pas pu être supprimées : {message}',
+        'notice.partial.one': 'Session supprimée, mais {count} session de sous-agent n\'a pas pu être supprimée : {message}',
+        'notice.partial.other': 'Session supprimée, mais {count} sessions de sous-agent n\'ont pas pu être supprimées : {message}',
         'notice.failed': 'Impossible de supprimer la session : {message}',
         'error.unknown': 'Impossible de supprimer la session.',
+        'error.network': 'Impossible de joindre le Host. Vérifiez votre connexion et réessayez.',
       },
       de: {
         'menu.deleteSession': 'Sitzung löschen',
@@ -255,9 +269,11 @@ window.__ModuleLoader__.load({
         'confirm.close': 'Schließen',
         'confirm.pending': 'Wird gelöscht...',
         'notice.deleted': 'Sitzung gelöscht.',
-        'notice.partial': 'Sitzung gelöscht, aber {count} Subagent-Sitzungen konnten nicht gelöscht werden: {message}',
+        'notice.partial.one': 'Sitzung gelöscht, aber {count} Subagent-Sitzung konnte nicht gelöscht werden: {message}',
+        'notice.partial.other': 'Sitzung gelöscht, aber {count} Subagent-Sitzungen konnten nicht gelöscht werden: {message}',
         'notice.failed': 'Die Sitzung konnte nicht gelöscht werden: {message}',
         'error.unknown': 'Die Sitzung konnte nicht gelöscht werden.',
+        'error.network': 'Der Host ist nicht erreichbar. Prüfe deine Verbindung und versuche es erneut.',
       },
       ru: {
         'menu.deleteSession': 'Удалить сеанс',
@@ -272,9 +288,11 @@ window.__ModuleLoader__.load({
         'confirm.close': 'Закрыть',
         'confirm.pending': 'Удаление...',
         'notice.deleted': 'Сеанс удалён.',
-        'notice.partial': 'Сеанс удалён, но не удалось удалить {count} сеансов подчинённых агентов: {message}',
+        'notice.partial.one': 'Сеанс удалён, но не удалось удалить {count} сеанс подчинённого агента: {message}',
+        'notice.partial.other': 'Сеанс удалён, но не удалось удалить {count} сеансов подчинённых агентов: {message}',
         'notice.failed': 'Не удалось удалить сеанс: {message}',
         'error.unknown': 'Не удалось удалить сеанс.',
+        'error.network': 'Не удалось связаться с хостом. Проверьте подключение и повторите попытку.',
       },
       pt: {
         'menu.deleteSession': 'Excluir sessão',
@@ -289,9 +307,11 @@ window.__ModuleLoader__.load({
         'confirm.close': 'Fechar',
         'confirm.pending': 'Excluindo...',
         'notice.deleted': 'Sessão excluída.',
-        'notice.partial': 'Sessão excluída, mas não foi possível excluir {count} sessões de subagente: {message}',
+        'notice.partial.one': 'Sessão excluída, mas não foi possível excluir {count} sessão de subagente: {message}',
+        'notice.partial.other': 'Sessão excluída, mas não foi possível excluir {count} sessões de subagente: {message}',
         'notice.failed': 'Não foi possível excluir a sessão: {message}',
         'error.unknown': 'Não foi possível excluir a sessão.',
+        'error.network': 'Não foi possível contactar o Host. Verifique a ligação e tente novamente.',
       },
       // Vietnamese. The Harness's own Vietnamese terminology, matching the
       // community `@dinhdev666/dsh-vi-pack`: a session is a "phiên" (never
@@ -310,9 +330,11 @@ window.__ModuleLoader__.load({
         'confirm.close': 'Đóng',
         'confirm.pending': 'Đang xóa...',
         'notice.deleted': 'Đã xóa phiên.',
-        'notice.partial': 'Đã xóa phiên, nhưng không xóa được {count} phiên agent con: {message}',
+        'notice.partial.one': 'Đã xóa phiên, nhưng không xóa được {count} phiên agent con: {message}',
+        'notice.partial.other': 'Đã xóa phiên, nhưng không xóa được {count} phiên agent con: {message}',
         'notice.failed': 'Không thể xóa phiên: {message}',
         'error.unknown': 'Không thể xóa phiên.',
+        'error.network': 'Không thể kết nối với Host. Kiểm tra kết nối mạng và thử lại.',
       },
     }
 
@@ -375,7 +397,16 @@ window.__ModuleLoader__.load({
      * its own `ok: false` answer becomes an `HTTP <status>` failure.
      */
     async function purgeSession(sessionId: string): Promise<PurgeAnswer> {
-      const { response, answer } = await postRoute(PURGE_ROUTE, sessionId)
+      let response: Response
+      let answer: unknown
+      try {
+        ({ response, answer } = await postRoute(PURGE_ROUTE, sessionId))
+      } catch {
+        // The request never produced an HTTP answer (offline Host, dropped
+        // connection). The dialog localizes this code instead of showing the
+        // browser's English TypeError text.
+        return { ok: false, code: 'network' }
+      }
       const parsed = (answer ?? { ok: false, error: `HTTP ${response.status}` }) as PurgeAnswer
       if (!response.ok && parsed.ok !== false) {
         return { ok: false, error: `HTTP ${response.status}` }
@@ -398,7 +429,8 @@ window.__ModuleLoader__.load({
     async function previewSession(sessionId: string): Promise<number | undefined> {
       const { response, answer } = await postRoute(PREVIEW_ROUTE, sessionId)
       const parsed = answer as PreviewAnswer | undefined
-      if (!response.ok || parsed?.ok !== true || typeof parsed.total !== 'number') return undefined
+      if (!response.ok || parsed?.ok !== true || typeof parsed.total !== 'number'
+        || !Number.isInteger(parsed.total) || parsed.total <= 0) return undefined
       return parsed.total
     }
 
@@ -434,6 +466,10 @@ window.__ModuleLoader__.load({
       // extra line instead of guessing a number.
       const [descendants, setDescendants] = React.useState<number | undefined>(undefined)
       const dialogRef = React.useRef<HTMLDivElement | null>(null)
+      const cancelRef = React.useRef<HTMLButtonElement | null>(null)
+      // A React state update is asynchronous, so two clicks in the same tick
+      // would both see `busy === false` and send two irreversible requests.
+      const inflight = React.useRef(false)
 
       // The menu hands over the row's raw title, which the Host leaves undefined
       // or empty until a title has been generated. That blank is what turned
@@ -475,7 +511,11 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         const root = dialogRef.current
         if (root === null) return
-        const first = root.querySelector<HTMLButtonElement>('button:not([disabled])')
+        // Capture the opener before moving focus so closing the dialog returns
+        // the keyboard where the user left it (a menu row may have unmounted,
+        // so only a still-connected element is restored).
+        const previous = document.activeElement as HTMLElement | null
+        const first = cancelRef.current ?? root.querySelector<HTMLButtonElement>('button:not([disabled])')
         if (first !== null) first.focus()
         const onKeyDown = (event: KeyboardEvent) => {
           if (event.key !== 'Tab') return
@@ -492,17 +532,24 @@ window.__ModuleLoader__.load({
           }
         }
         root.addEventListener('keydown', onKeyDown)
-        return () => { root.removeEventListener('keydown', onKeyDown) }
+        return () => {
+          root.removeEventListener('keydown', onKeyDown)
+          if (previous !== null && previous.isConnected !== false && typeof previous.focus === 'function') previous.focus()
+        }
       }, [])
 
       // Report a failure in both places the user looks: the dialog keeps it next
       // to the disabled-in-place confirm button, and the notice carries it to
       // the corner of the window. A Host that answers with no error text gets
       // the translated generic sentence rather than a bare English placeholder.
-      const fail = (message: string | undefined) => {
-        const text = message ?? t('error.unknown')
+      const fail = (message: string | undefined, code?: 'network') => {
+        const reason = message?.trim()
+        const translated = code === 'network' ? t('error.network') : t('error.unknown')
+        // A Host answer with no error text (undefined, '', or whitespace) must
+        // never render a bare placeholder or an empty sentence.
+        const text = reason === undefined || reason === '' ? translated : reason
         setError(text)
-        notify(message === undefined ? text : t('notice.failed', { message }), false)
+        notify(reason === undefined || reason === '' ? text : t('notice.failed', { message: reason }), false)
       }
 
       // A successful purge is announced by the Host, not refreshed from here:
@@ -515,9 +562,12 @@ window.__ModuleLoader__.load({
       // the row of a session the app still has open in memory — the exact "it
       // only moved to Ungrouped" symptom, recreated by the fix.
       const confirm = () => {
+        if (inflight.current) return
+        inflight.current = true
         setBusy(true)
         setError(null)
         purgeSession(request.sessionId).then((answer) => {
+          inflight.current = false
           setBusy(false)
           if (answer.ok) {
             // The purge reports the descendants it removed; one that survived is
@@ -528,15 +578,17 @@ window.__ModuleLoader__.load({
               // count is the message, the first few ids are the evidence.
               const listed = failed.slice(0, 3).map((entry) => entry.id)
               const ids = failed.length > listed.length ? `${listed.join(', ')}, …` : listed.join(', ')
-              notify(t('notice.partial', { count: failed.length, message: ids }), false)
+              const key = failed.length === 1 ? 'notice.partial.one' : 'notice.partial.other'
+              notify(t(key, { count: failed.length, message: ids }), false)
             } else {
               notify(t('notice.deleted'), true)
             }
             onSettle()
             return
           }
-          fail(answer.error)
+          fail(answer.error, answer.code)
         }, (reason: unknown) => {
+          inflight.current = false
           setBusy(false)
           fail(reason instanceof Error ? reason.message : String(reason))
         })
@@ -559,6 +611,7 @@ window.__ModuleLoader__.load({
             className: 'dsh-purge-session__dialog',
             role: 'dialog',
             'aria-modal': 'true',
+            'aria-busy': busy,
             'aria-labelledby': 'dsh-purge-session-title',
             'aria-describedby': 'dsh-purge-session-description',
             onClick: stopPropagation,
@@ -632,6 +685,7 @@ window.__ModuleLoader__.load({
               {
                 type: 'button',
                 className: 'dsh-purge-session__button',
+                ref: cancelRef,
                 disabled: busy,
                 onClick: close,
               },
@@ -656,10 +710,10 @@ window.__ModuleLoader__.load({
      * The plugin's own styles, injected once and removed when the plugin unloads.
      *
      * Every metric and colour here is copied from the shipped dialog and button
-     * rules the Harness itself renders for its confirmation dialogs
-     * (`dsh-web-frontend/dist/assets/index-CSAdOBx6.css`: the `Modal` module and
-     * its `Button` module), so this dialog sits beside them unchanged in both
-     * themes:
+     * rules the Harness itself renders for its confirmation dialogs (the
+     * content-hashed `dsh-web-frontend/dist/assets/*.css` shell plus the
+     * `Modal`/`Button` module rules), so this dialog sits beside them unchanged
+     * in both themes:
      *
      * - no `--dsw-alias-bg-overlay` token exists in the shipped theme, so a
      *   dialog painted with it fell back to white and stayed white in dark mode;

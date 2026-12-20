@@ -48,8 +48,13 @@ interface DshSessionEntry {
 
 /** `@deepseek-ai/dsh-session`'s store service. */
 interface DshSessionsService {
+  /**
+   * Runtime view of the store's private entry map (TypeScript `private` is
+   * erased in the shipped JS). The plugin reads an exact entered record here
+   * because the public `get` returns only the Session; no attachment table is
+   * exposed (the shipped store keeps it in a module-private WeakMap).
+   */
   readonly store?: Map<string, DshSessionEntry>
-  readonly attachments?: Map<unknown, unknown>
   get(id: string): DshSession | undefined
   list(): DshSession[]
   /** Dispatch the awaited `session/flush` checkpoint for one session. */
@@ -148,16 +153,26 @@ interface DshWorkspace {
  * maps rather than a declared API.
  */
 interface DshWorkspaceRegistry {
+  /** Runtime views of the registry's private indexes, pruned best-effort. */
   readonly headers?: Map<string, unknown>
   readonly sessionPaths?: Map<string, unknown>
+  /** Registry-global archive and pin sets, used to detect a registry-only trace. */
+  readonly archivedSessionIds?: readonly string[]
+  readonly pinnedSessionIds?: readonly string[]
   list(): DshWorkspace[]
   archiveSession(id: string, options?: { stopActivity?: boolean }): Promise<void>
   unarchiveSession(id: string): Promise<void>
   unpinSession(id: string): Promise<void>
 }
 
-/** One terminal snapshot from `ctx.get('terminals').list(owner)`. */
+/**
+ * One terminal snapshot from `ctx.get('terminals').list(owner)`.
+ *
+ * The shipped `TerminalSessionSnapshot` names the identity `sessionId`; `id`
+ * and `terminalId` are accepted as fallbacks for older Host shapes.
+ */
 interface DshTerminalSnapshot {
+  readonly sessionId?: string
   readonly id?: string
   readonly terminalId?: string
 }

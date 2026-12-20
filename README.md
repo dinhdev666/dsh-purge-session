@@ -2,7 +2,7 @@
 
 Permanently delete one session in **DeepSeek Harness** — the durable log, the
 workspace accounting, the live in-memory entries, the archive/pin sets and the
-projection cache. One sidebar action and two agent tools, written in TypeScript,
+projection cache. One sidebar action and three agent tools, written in TypeScript,
 shipped in nine UI languages under the MIT licence.
 
 | | |
@@ -132,13 +132,20 @@ at it.
 
 | Tool | What it does |
 |---|---|
+| `preview_purge` | Reports which subagent sessions a purge of one session would delete, with each id and its depth, without touching anything. |
 | `purge_session` | Deletes one session by id, together with the subagent sessions it started. The same operation as the sidebar action. |
 | `sweep_orphaned_checkpoints` | Reports — and with `dryRun: false`, removes — projection checkpoints whose session no longer exists. This repairs residue left by an earlier incomplete purge. |
+
+`preview_purge` runs the same family walk as `purge_session` and is read-only:
+use it to inspect a cascade before asking for the irreversible delete.
 
 `sweep_orphaned_checkpoints` inspects before it removes: `dryRun` defaults to
 `true`, a checkpoint whose session is still live is kept, a checkpoint newer than
 24 hours is kept, and only an id with no log directory in any project is
-removed. A checkpoint holds a copy of the folded conversation, so an orphan is
+removed. The live guard and log witness understand both session-id spellings and
+the transitional `--<id>--` checkpoint name; an invalid `minAgeMs` is rejected,
+and an unreadable log store or persistence listing stops the sweep rather than
+guessing. A checkpoint holds a copy of the folded conversation, so an orphan is
 worth cleaning — but only deliberately.
 
 ## Languages
@@ -168,12 +175,15 @@ the dispose-time drain one bounded settle and sweeps again — and only then
 detaches the workspace accounting, so a failed removal cannot leave a
 half-deleted session stranded under “Ungrouped”.
 
-A session is the root of a tree, not a row. Before any of that, the purge walks
-the subtree the session started — from the durable `origin: "subagent"` lineage,
-from the subagent catalog, and from the sessions the Host still holds — and
-deletes it deepest-first, each descendant getting the same complete treatment.
-The dialog shows the count first, the report names each descendant, and a
-descendant that cannot be removed is reported rather than silently skipped.
+A session is the root of a tree, not a row. Before any of that, the purge stops
+the root's work, then walks the subtree the session started — from the durable
+`origin: "subagent"` lineage, from the subagent catalog, and from the sessions
+the Host still holds — and deletes it deepest-first, each descendant getting the
+same complete treatment. The dialog shows the count first, the report names each
+descendant, and a descendant that cannot be removed is reported rather than
+silently skipped. A failure to detach the live entries or to remove the root's
+checkpoint, log or workspace accounting fails the request visibly instead of
+reporting a partial delete as complete.
 
 The full reasoning, including the traps that shaped it, is in
 [AGENTS.md](AGENTS.md).
@@ -187,6 +197,8 @@ src/host/          Host half by concern: paths, services, lineage, logs, checkpo
 src/client.ts      Browser half: Session menu action, confirmation dialog, 9 dictionaries
 src/dsh.d.ts       Ambient types for the Harness services and the browser module table
 dist/              Compiled artifacts a profile loads (committed on purpose)
+test/              Committed node:test suite: host fixtures, routes/tools, fake-browser client, build invariants
+.github/workflows/ CI: typecheck, build + dist diff, full test suite on Linux, macOS and Windows
 locale/*.json      Plugin Manager metadata, one file per language
 cordis.patch.yml   The Loader patch that composes the bundle into a profile
 tools/             Development helpers (ASAR reader, SVG rasterizer, wording table)
@@ -197,16 +209,24 @@ tools/             Development helpers (ASAR reader, SVG rasterizer, wording tab
 - DeepSeek Harness 0.2.x. The plugin reads everything through the Cordis context
   (`ctx.get(...)`), so a missing service degrades that one step instead of
   failing the load.
-- Node 20.10+ to build from source, and pnpm 10+ or npm. The bundled `dist/`
-  needs neither.
+- Node 20.10+ to build and run the tests from source, and pnpm 10+ or npm. The
+  bundled `dist/` needs neither at install time.
 
 ## Verification
 
-`pnpm run build` then three out-of-browser harnesses (details in
-[CONTRIBUTING.md](CONTRIBUTING.md)): the shipped artifact shapes and metadata,
-the delete chain against a disposable `DSH_HOME`, and the browser half under a
-fake module table. Rendered appearance in the browser is not covered by them —
-this project has no browser control.
+```sh
+pnpm run typecheck
+pnpm test            # builds dist/ then runs node --test
+```
+
+The committed suite covers the shipped artifact shapes and metadata, path
+encoding, the durable log and checkpoint removal, lineage, the orphan sweep,
+the delete chain against disposable `DSH_HOME` fixtures, the routes and agent
+tools, and the compiled browser half under a fake module table with a minimal
+React/DOM harness. Details are in [CONTRIBUTING.md](CONTRIBUTING.md). GitHub
+Actions runs the same checks on Linux, macOS and Windows. Rendered appearance
+in a real browser is still checked manually — the harness exercises behaviour,
+not pixels.
 
 ## Contributing
 

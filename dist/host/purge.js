@@ -31,13 +31,14 @@
  *
  * ## A session is the root of a tree
  *
- * The family is resolved first (see `lineage.ts`), the root's work is stopped
- * second — the shipped `workspace/session-stop` waterfall already cancels
- * running descendants — and only then is each descendant removed deepest-first,
- * each through the same single-session purge, before the root itself. Only
- * `origin === 'subagent'` counts as a child: a fork keeps its source id in
- * `parentSession` but is a conversation of its own, and deleting it would
- * remove work nobody asked to delete.
+ * The root's work is stopped first — the shipped `workspace/session-stop`
+ * waterfall already cancels running descendants, and stopping before the walk
+ * closes the window in which a running root could spawn a child the walk never
+ * sees. The family is then resolved (see `lineage.ts`), and each descendant is
+ * removed deepest-first through the same single-session purge, before the root
+ * itself. Only `origin === 'subagent'` counts as a child: a fork keeps its
+ * source id in `parentSession` but is a conversation of its own, and deleting
+ * it would remove work nobody asked to delete.
  *
  * The modules around this one: `paths.ts` (the on-disk contract), `services.ts`
  * (the Cordis lookups), `lineage.ts` (the descendant walk), `logs.ts` (the
@@ -48,10 +49,10 @@
 import { deleteProjectionCheckpoint } from './checkpoints.js';
 import { errorMessage, SessionNotFoundError, warn } from './errors.js';
 import { collectDescendants } from './lineage.js';
-import { deleteSessionLog, sessionLogCandidates, sweepSessionLog } from './logs.js';
+import { deleteSessionLog } from './logs.js';
 import { sessionIdVariants } from './paths.js';
 import { agentsService, liveEntry, sessionPersistenceService, terminalsService, workspaceRegistryService, } from './services.js';
-import { bounded, DRAIN_SETTLE_MS, IDLE_TIMEOUT_MS, sleep } from './wait.js';
+import { bounded, DRAIN_GRACE_MS, DRAIN_SETTLE_MS, IDLE_TIMEOUT_MS, sleep } from './wait.js';
 /**
  * Resolve the session header, preferring the live session and falling back to
  * the durable log. Returns `undefined` when the session is unknown.
@@ -117,11 +118,13 @@ function cancelAgent(ctx, id) {
  * dispatched directly. That is what removes the session's scheduled tasks,
  * which would otherwise stay armed against a session that no longer exists.
  *
+ * Every lookup is tried for every candidate spelling, because the requested id
+ * and the stored header id may disagree on the `session-` prefix.
+ *
  * @param ctx - Host context.
- * @param id - Session identity whose work stops.
- * @param variants - candidate identities, for the agent lookup.
+ * @param variants - candidate identities.
  */
-async function stopSessionWork(ctx, id, variants) {
+async function stopSessionWork(ctx, variants) {
     let agent;
     for (const variant of variants) {
         agent = cancelAgent(ctx, variant);
@@ -139,24 +142,30 @@ async function stopSessionWork(ctx, id, variants) {
     }
     const registry = workspaceRegistryService(ctx);
     if (registry !== undefined) {
-        try {
-            // Archiving is used only as the stop mechanism; the archive entry is
-            // removed again by `clearRegistrySets` further down.
-            await bounded(registry.archiveSession(id, { stopActivity: true }), IDLE_TIMEOUT_MS);
-        }
-        catch {
-            // A session with nothing running refuses the archive; that is not a
-            // failure of the purge itself.
+        for (const variant of variants) {
+            try {
+                // Archiving is used only as the stop mechanism; the archive entry is
+                // removed again by `clearRegistrySets` further down.
+                await bounded(registry.archiveSession(variant, { stopActivity: true }), IDLE_TIMEOUT_MS);
+            }
+            catch {
+                // A session with nothing running (or an unrecognised spelling) refuses
+                // the archive; that is not a failure of the purge itself.
+            }
         }
     }
     // An archived session short-circuits `archiveSession` before it dispatches
     // the stop waterfall, so dispatch it directly as well. Providers contain
     // their own failures; this catch only guards a rethrowing dispatcher.
-    try {
-        await bounded(ctx.parallel?.('workspace/session-stop', { sessionId: id }), IDLE_TIMEOUT_MS);
-    }
-    catch {
-        // A provider that refuses to stop is logged by the registry, not fatal here.
+    if (typeof ctx.parallel === 'function') {
+        for (const variant of variants) {
+            try {
+                await bounded(ctx.parallel('workspace/session-stop', { sessionId: variant }), IDLE_TIMEOUT_MS);
+            }
+            catch {
+                // A provider that refuses to stop is logged by the registry, not fatal here.
+            }
+        }
     }
 }
 /**
@@ -190,12 +199,17 @@ async function closeTerminals(ctx, variants) {
             continue;
         }
         for (const snapshot of snapshots ?? []) {
-            const terminalId = snapshot?.id ?? snapshot?.terminalId;
-            if (terminalId === undefined)
+            // The shipped TerminalSessionSnapshot names its identity `sessionId`;
+            // the other spellings are kept for older Host shapes and tests.
+            const terminalId = snapshot?.sessionId ?? snapshot?.id ?? snapshot?.terminalId;
+            if (typeof terminalId !== 'string' || terminalId.length === 0)
                 continue;
             try {
-                await bounded(terminals.kill(owner, terminalId, 'session deleted'), IDLE_TIMEOUT_MS);
-                closed += 1;
+                const killed = await bounded(terminals.kill(owner, terminalId, 'session deleted'), IDLE_TIMEOUT_MS);
+                // `kill` answers false when the same close is already in flight; only a
+                // newly closed terminal counts as closed by this purge.
+                if (killed === true)
+                    closed += 1;
             }
             catch (error) {
                 warn(ctx, `could not close terminal "${terminalId}"`, error);
@@ -216,14 +230,15 @@ async function closeTerminals(ctx, variants) {
  *
  * @param ctx - Host context.
  * @param variants - candidate identities.
- * @returns how many agent entries were removed.
+ * @returns how many agent entries were removed, and any failures.
  */
 function detachLiveAgents(ctx, variants) {
     const agents = agentsService(ctx);
     const store = agents?.store;
     if (agents === undefined || store === undefined)
-        return 0;
+        return { detached: 0, failures: [] };
     let detached = 0;
+    const failures = [];
     for (const variant of variants) {
         const entry = store.get(variant);
         if (entry === undefined)
@@ -231,15 +246,16 @@ function detachLiveAgents(ctx, variants) {
         try {
             if (typeof agents.detachEntered === 'function')
                 agents.detachEntered(entry);
-            else
-                store.delete(variant);
+            else if (store.delete(variant) !== true)
+                throw new Error('the registry refused to delete the entry');
             detached += 1;
         }
         catch (error) {
             warn(ctx, `could not detach the live agent "${variant}"`, error);
+            failures.push(`could not detach the live agent "${variant}": ${errorMessage(error)}`);
         }
     }
-    return detached;
+    return { detached, failures };
 }
 /**
  * Detach the session from the live store and flush what it had buffered.
@@ -253,16 +269,23 @@ function detachLiveAgents(ctx, variants) {
  * `dsh-session-query`'s `listSessions()` keeps merging it into the Session
  * list, and a reload brings the purged row back.
  *
+ * A live session whose entry cannot be removed is a hard failure: continuing
+ * would delete the log while the resident entry keeps the session alive in
+ * memory, which is exactly the "it comes back" bug. The returned `disposed`
+ * flag says whether the store's own `session/disposed` edge ran; when it did
+ * not (no live entry, or the store-delete fallback), the caller must announce
+ * the removal itself.
+ *
  * @param ctx - Host context.
  * @param variants - candidate identities.
- * @returns whether a live session was detached.
+ * @returns whether an entry was detached and whether the store emitted disposal.
  */
 async function detachLiveSession(ctx, variants) {
     const { sessions, store, key, entry, session } = liveEntry(ctx, variants);
     if (sessions === undefined)
-        return false;
+        return { detached: false, disposed: false };
     if (entry === undefined && session === undefined)
-        return false;
+        return { detached: false, disposed: false };
     if (session !== undefined && typeof sessions.flush === 'function') {
         try {
             await bounded(sessions.flush(session), IDLE_TIMEOUT_MS);
@@ -271,31 +294,48 @@ async function detachLiveSession(ctx, variants) {
             // The deletion removes the log either way.
         }
     }
-    try {
-        if (entry !== undefined && typeof sessions.detachEntered === 'function') {
+    if (entry === undefined) {
+        throw new Error(`live session "${session?.id ?? key ?? 'unknown'}" has no store entry to detach`);
+    }
+    if (typeof sessions.detachEntered === 'function') {
+        try {
             sessions.detachEntered(entry);
-            return true;
+            return { detached: true, disposed: true };
         }
-        if (store !== undefined && key !== undefined) {
-            // Fallback for a store whose teardown method was renamed: drop the entry
-            // and its attachment so no flush can re-materialize the session.
-            store.delete(key);
-            if (entry?.session !== undefined)
-                sessions.attachments?.delete(entry.session);
-            return true;
+        catch (error) {
+            warn(ctx, 'could not detach the live session', error);
+            throw new Error(`could not detach the live session "${entry.id}": ${errorMessage(error)}`);
         }
+    }
+    // Fallback for a store whose teardown method was renamed: drop the entry from
+    // the store map. The store exposes no attachment table (it is a module-private
+    // WeakMap), so this path cannot emit `session/disposed`; report it as not
+    // disposed so the caller announces the removal directly.
+    if (store === undefined || key === undefined) {
+        throw new Error(`live session "${entry.id}" has no store entry to detach`);
+    }
+    try {
+        if (store.delete(key) !== true)
+            throw new Error('the store refused to delete the entry');
+        return { detached: true, disposed: false };
     }
     catch (error) {
         warn(ctx, 'could not detach the live session', error);
+        throw new Error(`could not detach the live session "${entry.id}": ${errorMessage(error)}`);
     }
-    return false;
 }
-/** Drop the session from every workspace that accounts for it. */
+/**
+ * Drop the session from every workspace that accounts for it.
+ *
+ * Every workspace is attempted even after one fails, so the caller can report
+ * all the accounting that survived instead of only the first failure.
+ */
 async function detachFromWorkspaces(ctx, variants) {
     const registry = workspaceRegistryService(ctx);
     if (registry === undefined)
-        return 0;
+        return { detached: 0, failures: [] };
     let detached = 0;
+    const failures = [];
     for (const workspace of registry.list()) {
         const ids = Array.isArray(workspace.sessionIds) ? workspace.sessionIds : [];
         const present = variants.filter((variant) => ids.includes(variant));
@@ -308,10 +348,11 @@ async function detachFromWorkspaces(ctx, variants) {
             }
             catch (error) {
                 warn(ctx, `could not detach session "${variant}" from workspace "${workspace.id}"`, error);
+                failures.push(`could not detach "${variant}" from workspace "${workspace.id}": ${errorMessage(error)}`);
             }
         }
     }
-    return detached;
+    return { detached, failures };
 }
 /**
  * Remove the session from the registry-global archive and pin sets, and from
@@ -321,11 +362,40 @@ async function detachFromWorkspaces(ctx, variants) {
  * header index is the in-memory listing `sessionKnown()` consults. Dropping
  * the header is best-effort — those maps are not a public API — but a stale
  * header there is exactly what keeps a departed session resolvable.
+ *
+ * @returns whether the registry held any trace of the session before pruning.
  */
 async function clearRegistrySets(ctx, variants) {
     const registry = workspaceRegistryService(ctx);
     if (registry === undefined)
-        return;
+        return false;
+    let hadTrace = false;
+    const knows = (value) => {
+        try {
+            return typeof value === 'boolean' ? value : false;
+        }
+        catch {
+            return false;
+        }
+    };
+    for (const variant of variants) {
+        try {
+            hadTrace ||= knows(registry.headers?.has?.(variant));
+        }
+        catch { /* private index */ }
+        try {
+            hadTrace ||= knows(registry.sessionPaths?.has?.(variant));
+        }
+        catch { /* private index */ }
+        try {
+            hadTrace ||= knows(registry.archivedSessionIds?.includes(variant));
+        }
+        catch { /* registry state */ }
+        try {
+            hadTrace ||= knows(registry.pinnedSessionIds?.includes(variant));
+        }
+        catch { /* registry state */ }
+    }
     for (const variant of variants) {
         try {
             await registry.unarchiveSession(variant);
@@ -346,6 +416,7 @@ async function clearRegistrySets(ctx, variants) {
         }
         catch { /* private index, best effort */ }
     }
+    return hadTrace;
 }
 /**
  * Announce the removal on the Host event bus.
@@ -393,45 +464,58 @@ async function purgeOne(ctx, id) {
     const variants = typeof header?.id === 'string' && header.id.length > 0
         ? [...new Set([...requested, ...sessionIdVariants(header.id)])]
         : requested;
-    await stopSessionWork(ctx, id, variants);
+    await stopSessionWork(ctx, variants);
     const terminalsClosed = await closeTerminals(ctx, variants);
-    const detachedAgents = detachLiveAgents(ctx, variants);
-    const detached = await detachLiveSession(ctx, variants);
+    const agentsResult = detachLiveAgents(ctx, variants);
+    if (agentsResult.failures.length > 0) {
+        throw new Error(`could not detach the live agent registry: ${agentsResult.failures.join('; ')}`);
+    }
+    const detachedAgents = agentsResult.detached;
+    const detach = await detachLiveSession(ctx, variants);
     let checkpointRemoved = await deleteProjectionCheckpoint(ctx, variants);
     const directories = await deleteSessionLog(id, header, variants);
-    // The dispose path is asynchronous (the persistence writer drains on the
-    // `session/disposed` edge), so give it one bounded settle and sweep again:
-    // anything it re-created after the first pass goes now.
-    if (detached) {
-        await sleep(DRAIN_SETTLE_MS);
-        const sweep = await sweepSessionLog(await sessionLogCandidates(header, variants));
-        for (const dir of sweep.removed)
-            if (!directories.includes(dir))
-                directories.push(dir);
-        // The dispose-time cache checkpoint wrote its row from the live session; it
-        // has just landed, so the row is dropped again after the settle.
-        if (await deleteProjectionCheckpoint(ctx, variants))
-            checkpointRemoved = true;
+    // The dispose path is asynchronous: the persistence writer drains and the
+    // projection cache writes on the `session/disposed` edge without either being
+    // awaited by the store. Keep re-checking for a bounded grace window so a slow
+    // write that lands after the first settle is still removed.
+    if (detach.detached) {
+        const deadline = Date.now() + DRAIN_GRACE_MS;
+        do {
+            await sleep(DRAIN_SETTLE_MS);
+            const late = await deleteSessionLog(id, header, variants);
+            for (const dir of late)
+                if (!directories.includes(dir))
+                    directories.push(dir);
+            // The dispose-time cache checkpoint wrote its row from the live session;
+            // if it landed late, drop the row and its file again.
+            if (await deleteProjectionCheckpoint(ctx, variants))
+                checkpointRemoved = true;
+        } while (Date.now() < deadline);
     }
     // Only once the log is confirmed gone is the workspace accounting touched, so
     // a failed removal cannot leave a half-deleted session detached from its
     // group and re-grouped under "Ungrouped".
-    const detachedWorkspaces = await detachFromWorkspaces(ctx, variants);
-    await clearRegistrySets(ctx, variants);
-    if (header === undefined && directories.length === 0 && detachedWorkspaces === 0
-        && !checkpointRemoved && !detached && detachedAgents === 0) {
+    const workspaceResult = await detachFromWorkspaces(ctx, variants);
+    const registryHadTrace = await clearRegistrySets(ctx, variants);
+    if (workspaceResult.failures.length > 0) {
+        throw new Error(`could not detach workspace accounting: ${workspaceResult.failures.join('; ')}`);
+    }
+    if (header === undefined && directories.length === 0 && workspaceResult.detached === 0
+        && !checkpointRemoved && !detach.detached && detachedAgents === 0
+        && terminalsClosed === 0 && !registryHadTrace) {
         throw new SessionNotFoundError(id);
     }
     // A store that never held the session (an already-purged id, or one the Host
     // does not have resident) still needs the removal announced, so every window
-    // drops a stale row. A detached session already announced it itself.
-    if (!detached)
+    // drops a stale row. A session detached through the store already announced
+    // it itself; the fallback path did not emit disposal, so announce it here.
+    if (!detach.disposed)
         announceRemoval(ctx, id);
     return {
         sessionId: id,
         directories,
         checkpointRemoved,
-        detached,
+        detached: detach.detached,
         detachedAgents,
         terminalsClosed,
         descendants: [],
@@ -447,12 +531,14 @@ async function purgeOne(ctx, id) {
  * whole subtree behind, and because the Session list is disk ∪ memory those
  * children keep showing up under a parent that no longer exists.
  *
- * The family is resolved first ({@link collectDescendants}), the root's work is
- * stopped second — the shipped `workspace/session-stop` waterfall cancels
- * running descendants with their parent — and only then is each descendant
- * removed deepest-first through {@link purgeOne}, before the root itself. A
- * descendant that cannot be removed is reported and does not abort the root:
- * the session the user clicked is the one that must go.
+ * The root's work is stopped first (across every candidate spelling), then the
+ * family is resolved ({@link collectDescendants}) so a running root cannot
+ * spawn a child the walk misses. Each descendant is removed deepest-first
+ * through {@link purgeOne}, before the root itself. A descendant that cannot be
+ * removed is reported and does not abort the root: the session the user clicked
+ * is the one that must go. A failure to detach the root's live entries or to
+ * remove its checkpoint/log/accounting is fatal instead, so a partial deletion
+ * is never reported as success.
  *
  * @param ctx - Host context carrying the Harness services.
  * @param id - Session identity to remove.
@@ -463,11 +549,12 @@ export async function purgeSession(ctx, id) {
         throw new TypeError('purge requires a non-empty sessionId');
     }
     const roots = sessionIdVariants(id);
+    // Stop the root BEFORE walking its family: a running parent can spawn a child
+    // while the walk is in flight, and the shipped waterfall is what cancels the
+    // children already running. Stopping does not remove the log, so the walk
+    // still sees the complete family.
+    await stopSessionWork(ctx, roots);
     const descendants = await collectDescendants(ctx, roots);
-    // Stop the root before touching its children: a running parent can spawn more
-    // of them, and the shipped waterfall is what cancels the ones already running.
-    if (descendants.length > 0)
-        await stopSessionWork(ctx, id, roots);
     const removed = [];
     for (const descendant of descendants) {
         try {

@@ -5,7 +5,7 @@
  * entries, its workspace accounting, its archive/pin registry entries, and its
  * derived projection checkpoint — and every subagent session it started. The
  * browser half calls the exact Fetch route this plugin registers; an agent calls
- * the `purge_session` tool.
+ * the `purge_session`, `preview_purge` and `sweep_orphaned_checkpoints` tools.
  *
  * The bundle imports no DeepSeek Harness package: a profile-installed bundle
  * cannot resolve `@deepseek-ai/*` (the profile's node_modules holds only the
@@ -29,11 +29,11 @@
  * | `host/report.ts` | what one operation answers |
  * | `host/purge.ts` | the deletion itself, root and descendants |
  * | `host/routes.ts` | the two exact `/api` routes |
- * | `host/tools.ts` | the two agent tools |
+ * | `host/tools.ts` | the three agent tools |
  */
 
 import { createPreviewRoute, createPurgeRoute, PREVIEW_PATH, PREVIEW_ROUTE, PURGE_PATH, PURGE_ROUTE } from './host/routes.js'
-import { purgeSessionTool, sweepOrphanedCheckpointsTool } from './host/tools.js'
+import { previewPurgeTool, purgeSessionTool, sweepOrphanedCheckpointsTool } from './host/tools.js'
 import { connectionService, toolsService } from './host/services.js'
 
 export { PREVIEW_PATH, PREVIEW_ROUTE, PURGE_PATH, PURGE_ROUTE }
@@ -44,7 +44,7 @@ export type { DescendantPreview, DescendantPurge, OrphanSweepReport, PreviewRepo
 
 /**
  * The services this plugin reaches through the Cordis context. `connection` and
- * `tools` are declared because the plugin registers a route and two tools; every
+ * `tools` are declared because the plugin registers two routes and three tools; every
  * other service (`sessions`, `workspaceRegistry`, `sessionPersistence`,
  * `agents`, `terminals`, `sessionProjectionCache`, `subagents`, `sessionQuery`)
  * is read opportunistically with `ctx.get`, because a profile may not mount it.
@@ -52,7 +52,7 @@ export type { DescendantPreview, DescendantPurge, OrphanSweepReport, PreviewRepo
 export const inject = ['connection', 'tools']
 
 /**
- * Register the purge and preview routes, and the two agent tools.
+ * Register the purge and preview routes, and the three agent tools.
  *
  * This plugin exports an object with `apply` and `inject` rather than a bare
  * function: the Loader unwraps a module's default export, which would discard
@@ -87,6 +87,7 @@ export function apply(ctx: DshContext): void {
   const tools = toolsService(ctx)
   if (tools !== undefined) {
     ctx.effect(() => tools.register(purgeSessionTool(ctx)), 'dsh-purge-session: purge_session tool')
+    ctx.effect(() => tools.register(previewPurgeTool(ctx)), 'dsh-purge-session: preview_purge tool')
     ctx.effect(() => tools.register(sweepOrphanedCheckpointsTool(ctx)), 'dsh-purge-session: sweep_orphaned_checkpoints tool')
   }
 }

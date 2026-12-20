@@ -10,7 +10,7 @@
 import { rm } from 'node:fs/promises';
 import { encodeSegment, listJsonDocuments, projectKey, projectionRoot, } from './paths.js';
 import { projectionCacheService } from './services.js';
-import { warn } from './errors.js';
+import { errorMessage, warn } from './errors.js';
 /**
  * Every checkpoint file in the cache directory that belongs to one session.
  *
@@ -51,12 +51,18 @@ async function checkpointFiles(variants) {
  * (a bare UUID and its `session-`-prefixed form are the two DSH mints) and a
  * purged session must not leave either behind.
  *
+ * A failure to drop a row or remove a file is collected and thrown after the
+ * remaining candidates were attempted: the checkpoint is part of the removal,
+ * so a leftover row or copy must fail the purge instead of only logging a
+ * warning.
+ *
  * @param ctx - Host context.
  * @param variants - candidate identities.
  * @returns whether at least one checkpoint row or file was present and removed.
  */
 export async function deleteProjectionCheckpoint(ctx, variants) {
     let removed = false;
+    const failures = [];
     const table = projectionCacheService(ctx)?.table;
     if (table !== undefined && typeof table.delete === 'function') {
         for (const variant of variants) {
@@ -66,10 +72,19 @@ export async function deleteProjectionCheckpoint(ctx, variants) {
             }
             catch (error) {
                 warn(ctx, `could not drop the projection checkpoint for "${variant}"`, error);
+                failures.push(`could not drop the row for "${variant}": ${errorMessage(error)}`);
             }
         }
     }
-    for (const file of await checkpointFiles(variants)) {
+    let files = [];
+    try {
+        files = await checkpointFiles(variants);
+    }
+    catch (error) {
+        warn(ctx, 'could not list the projection checkpoint directory', error);
+        failures.push(`could not list the checkpoint directory: ${errorMessage(error)}`);
+    }
+    for (const file of files) {
         try {
             // `rm` with `force` succeeds for an absent file, so presence was
             // established by the scan: the report distinguishes "removed" from "was
@@ -80,7 +95,14 @@ export async function deleteProjectionCheckpoint(ctx, variants) {
         }
         catch (error) {
             warn(ctx, `could not remove the projection checkpoint file "${file}"`, error);
+            failures.push(`could not remove "${file}": ${errorMessage(error)}`);
         }
+    }
+    // The checkpoint is part of the removal, not a best-effort side step: a
+    // failure left only in a warning would let the purge report success while a
+    // copy of the conversation (or its in-memory row) survived.
+    if (failures.length > 0) {
+        throw new Error(`could not delete the projection checkpoint: ${failures.join('; ')}`);
     }
     return removed;
 }

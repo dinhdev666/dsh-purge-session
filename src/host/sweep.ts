@@ -6,9 +6,12 @@
  * removed automatically with confidence, because a checkpoint can legitimately
  * exist before its log directory does. So this is a separate, opt-in operation
  * behind the `sweep_orphaned_checkpoints` tool, and it guards itself three ways:
- * a live store entry is kept, a checkpoint newer than 24 hours is kept, and only
- * an id with no log directory in any project is removed. `dryRun` defaults to
- * true.
+ * a live store entry (in any id spelling, including the transitional
+ * `--<id>--` checkpoint name) is kept, a checkpoint newer than 24 hours is kept,
+ * and only an id with no log directory in any project is removed. `dryRun`
+ * defaults to true. If the sessions root or the persistence listing cannot be
+ * read, the sweep stops instead of treating an incomplete witness as proof that
+ * a checkpoint is orphaned. `minAgeMs` must be finite and non-negative.
  */
 
 import { rm } from 'node:fs/promises'
@@ -16,7 +19,7 @@ import { basename } from 'node:path'
 import { headerOf } from './lineage.js'
 import { decodeSegment, dshHome, encodeSegment, listDirectories, listJsonDocuments, projectionRoot, sessionIdVariants } from './paths.js'
 import { projectionCacheService, sessionPersistenceService, sessionsService } from './services.js'
-import { warn } from './errors.js'
+import { errorMessage, warn } from './errors.js'
 import type { OrphanSweepReport } from './report.js'
 
 /**
@@ -31,20 +34,58 @@ import type { OrphanSweepReport } from './report.js'
 async function knownSessionSegments(ctx: DshContext): Promise<Set<string>> {
   const found = new Set<string>()
   for (const project of await listDirectories(dshHome('sessions'))) {
-    for (const directory of await listDirectories(project)) found.add(basename(directory))
+    for (const directory of await listDirectories(project)) {
+      const name = basename(directory)
+      found.add(name)
+      // Store the canonical spelling as well, so a directory whose escape case
+      // was written by a different tool still matches the checkpoint alias.
+      const decoded = decodeSegment(name)
+      if (decoded.length > 0) found.add(encodeSegment(decoded))
+    }
   }
   // A persistence backend that lists without touching this layout is a second
-  // witness; an unreachable one simply adds nothing.
-  try {
-    const persistence = sessionPersistenceService(ctx)
-    for (const snapshot of await persistence?.list() ?? []) {
+  // witness. If it is mounted but fails, stop the sweep: continuing with a
+  // partial witness could classify a live session as an orphan.
+  const persistence = sessionPersistenceService(ctx)
+  if (persistence !== undefined) {
+    if (typeof persistence.list !== 'function') {
+      throw new Error('could not enumerate durable sessions for the orphan sweep: persistence has no list()')
+    }
+    let snapshots
+    try {
+      snapshots = await persistence.list()
+    } catch (error) {
+      throw new Error(`could not enumerate durable sessions for the orphan sweep: ${errorMessage(error)}`)
+    }
+    for (const snapshot of snapshots) {
       const header = headerOf(snapshot)
       if (header !== undefined) found.add(encodeSegment(header.id))
     }
-  } catch {
-    // A failing listing must not make the sweep delete more, only less.
   }
   return found
+}
+
+/**
+ * Every identity a checkpoint's on-disk key may name.
+ *
+ * The current key is the encoded session id. A transitional generation wrote
+ * the encoded `projectKey` instead (`--<id>--`), and both spellings may appear
+ * for either DSH identity form. Normalising the name first is what keeps a
+ * live session's legacy checkpoint from being mistaken for an orphan.
+ *
+ * @param encoded - the checkpoint file name without its `.json` suffix.
+ * @returns the display id and every alias, or undefined for an undecodable key.
+ */
+function checkpointAliases(encoded: string): { id: string; aliases: string[] } | undefined {
+  const decoded = decodeSegment(encoded)
+  if (decoded.length === 0) return undefined
+  const transitional = /^--(.+)--$/s.exec(decoded)
+  const id = transitional?.[1] !== undefined && transitional[1].length > 0 ? transitional[1] : decoded
+  const aliases = new Set<string>([decoded, id])
+  for (const value of [...aliases]) {
+    for (const variant of sessionIdVariants(value)) aliases.add(variant)
+  }
+  return { id, aliases: [...aliases] }
 }
 
 /**
@@ -74,7 +115,11 @@ export async function sweepOrphanedCheckpoints(
   ctx: DshContext,
   options: { minAgeMs?: number; dryRun?: boolean } = {},
 ): Promise<OrphanSweepReport> {
-  const minAgeMs = typeof options.minAgeMs === 'number' ? options.minAgeMs : 24 * 60 * 60 * 1000
+  if (options.minAgeMs !== undefined
+    && (typeof options.minAgeMs !== 'number' || !Number.isFinite(options.minAgeMs) || options.minAgeMs < 0)) {
+    throw new RangeError('minAgeMs must be a finite, non-negative number')
+  }
+  const minAgeMs = options.minAgeMs ?? 24 * 60 * 60 * 1000
   // A dry run is the default: a checkpoint is a copy of a deleted conversation,
   // so an omitted option must report rather than destroy. Only an explicit
   // `dryRun: false` removes anything.
@@ -87,18 +132,35 @@ export async function sweepOrphanedCheckpoints(
   const now = Date.now()
   for (const { name, file, stats } of await listJsonDocuments(projectionRoot())) {
     if (stats === undefined || !stats.isFile()) continue
-    const id = decodeSegment(name.slice(0, -'.json'.length))
+    const checkpoint = checkpointAliases(name.slice(0, -'.json'.length))
+    if (checkpoint === undefined) continue
+    const { id, aliases } = checkpoint
     if (now - stats.mtimeMs < minAgeMs) continue
-    if (known.has(encodeSegment(id))) continue
-    if (sessionIdVariants(id).some((variant) => sessions?.get(variant) !== undefined)) {
+    if (aliases.some((alias) => known.has(encodeSegment(alias)))) continue
+    if (aliases.some((alias) => sessions?.get(alias) !== undefined)) {
       kept.push(id)
       continue
     }
     orphans.push(id)
     if (dryRun) continue
+    const table = projectionCacheService(ctx)?.table
+    if (table !== undefined) {
+      let tableFailure: unknown
+      for (const alias of aliases) {
+        try {
+          await table.delete(alias)
+        } catch (error) {
+          tableFailure ??= error
+        }
+      }
+      if (tableFailure !== undefined) {
+        // The in-memory row and its record file are one unit; leaving both is
+        // safer than deleting the copy while the row can republish it.
+        warn(ctx, `could not drop the orphaned checkpoint "${id}"`, tableFailure)
+        continue
+      }
+    }
     try {
-      const table = projectionCacheService(ctx)?.table
-      await table?.delete(id)
       await rm(file, { force: true })
       removed.push(id)
     } catch (error) {
