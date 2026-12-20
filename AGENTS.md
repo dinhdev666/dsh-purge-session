@@ -20,13 +20,15 @@ the deletion itself.
 | Path | What it is |
 |---|---|
 | [`src/index.ts`](src/index.ts) | Host half entry point: the `apply`/`inject` object the Loader unwraps, and the re-exports of the public API. |
-| [`src/host/`](src/host) | The Host half, split by concern: `paths.ts` (the on-disk contract), `services.ts` (the Cordis service lookups), `lineage.ts` (the descendant walk), `logs.ts` (the durable log: candidate scan, removal and re-sweeps), `checkpoints.ts` (the derived projection checkpoint and its domain-level removal), `sweep.ts` (the orphaned-checkpoint repair), `wait.ts` (the bounded waits), `errors.ts` (what a failure is, and the shared warning line), `report.ts` (what an operation answers), `purge.ts` (the deletion itself), `routes.ts` (the two exact `/api` routes), `tools.ts` (the two agent tools). |
+| [`src/host/`](src/host) | The Host half, split by concern: `paths.ts` (the on-disk contract), `services.ts` (the Cordis service lookups), `lineage.ts` (the descendant walk), `logs.ts` (the durable log: candidate scan, removal and re-sweeps), `checkpoints.ts` (the derived projection checkpoint and its domain-level removal), `sweep.ts` (the orphaned-checkpoint repair), `wait.ts` (the bounded waits), `errors.ts` (what a failure is, and the shared warning line), `report.ts` (what an operation answers), `purge.ts` (the deletion itself), `routes.ts` (the two exact `/api` routes), `tools.ts` (the three agent tools: `preview_purge`, `purge_session`, `sweep_orphaned_checkpoints`). |
 | [`src/client.ts`](src/client.ts) | Browser half: the Session context-menu action, the confirmation dialog, and the nine dictionaries. One file by necessity — see "TypeScript is the source". |
 | [`src/dsh.d.ts`](src/dsh.d.ts) | Ambient types for the Harness services and the browser module table, because `@deepseek-ai/*` cannot be imported (see below). |
 | `dist/*.js` | The compiled artifacts a profile loads. **Committed on purpose** and never edited by hand. |
 | [`locale/*.json`](locale) | Plugin Manager metadata (`meta.title`, `meta.description`) for all nine languages. |
 | `cordis.patch.yml` | The Loader patch that composes the bundle into a profile. |
 | [`tools/`](tools) | `asar-node.ps1` (read Harness sources out of the installed ASAR), `render-svg.py` (SVG rasterizer), `dsh-session-wording.json` (the session terminology dumped from the shipped `ui-workspace` dictionary). |
+| [`test/`](test) | Committed `node:test` suite and fake-browser harness; `pnpm test` builds `dist/` and runs it. |
+| [`.github/workflows/ci.yml`](.github/workflows/ci.yml) | CI on Linux, macOS and Windows: install, typecheck, build, `dist/` drift check, full test suite. |
 
 ## The four identity invariants
 
@@ -39,7 +41,7 @@ These are coupled. Change one without the others and something breaks; do not
    the specifier the Loader resolves inside the profile *and* the key the Plugin
    Manager addresses the row by, so a mismatch is not cosmetic: the row becomes
    unaddressable (`{"code":"unaddressable"}` on disable/enable) because the
-   profile has no module under the other name. `verify-build.mjs` asserts the
+   profile has no module under the other name. `test/build.test.mjs` asserts the
    equality.
 2. **`version` is `1.0.0`.** That is the plugin's first stable line; a change
    that alters the package name, the entry points or the on-disk contract the
@@ -84,7 +86,7 @@ as a script and emits it as one. That matters because
 `@deepseek-ai/dsh-client-modules` serves every plugin client bundle as a single
 concatenated script (`buildComboScript`) — a top-level `import` in
 `dist/client.js` would not be a module boundary, it would be a syntax error in
-the middle of the combined bundle. `verify-build.mjs` asserts both shapes.
+the middle of the combined bundle. `test/build.test.mjs` asserts both shapes.
 
 `types: ["node"]` is deliberately narrow, so `@types/react` is pulled in only by
 `src/client.ts`'s explicit `import('react')` type reference rather than
@@ -100,8 +102,9 @@ surfaces that refusal as an install error. That gate is protocol-independent —
 it applies to every install spec in "Installing from the URL" below. Verified:
 with a `prepare` script the install fails inside a clean project; without it, the
 same command installs the package and both entry points resolve. So there is no
-`prepare`, no `postinstall`, and no `publishOnly` — the only scripts are `build`
-and `typecheck`, which a user or contributor runs explicitly.
+`prepare`, no `postinstall`, and no `publishOnly` — the only scripts are `build`,
+`typecheck` and `test`, which a user or contributor runs explicitly. `test` is
+not a lifecycle hook: it runs `pnpm run build && node --test` only when invoked.
 
 `.gitattributes` pins text to LF in both the repository and the working tree.
 `tsc` always emits LF, so without that pin a CRLF checkout
@@ -163,7 +166,7 @@ module's `default` export first, so the plugin collapses to a bare function and
 the sibling `inject` export is discarded — `plugin.inject` is read from the
 plugin OBJECT (`cordis/src/registry.ts`), so the declared service dependencies
 would be silently lost. This was a real bug here; the fix is the object form, and
-`verify-host.mjs` asserts it.
+`test/build.test.mjs` asserts it.
 
 ## The menu action must use `ctx.contextMenus.register`
 
@@ -189,9 +192,9 @@ host's other delete affordances with no new registration.
 Not inside the menu row. Two independent reasons, both verified in the shipped
 code:
 
-1. The shared menu surface is `position: relative; isolation: isolate`
-   (`dsh-web-frontend/dist/assets/index-CSAdOBx6.css`), so it forms a stacking
-   context — a `position: fixed` backdrop rendered inside it cannot escape it.
+1. The shared menu surface is `position: relative; isolation: isolate` in the
+   shipped frontend CSS, so it forms a stacking context — a `position: fixed`
+   backdrop rendered inside it cannot escape it.
 2. The menu unmounts its rows when it closes, so a dialog inside a row would be
    destroyed before the user could answer.
 
@@ -207,8 +210,10 @@ injected callback, the overlay entry reads it with `useStore`.
 The dialog is hand-written markup because `@deepseek-ai/dsh-client-ui-primitives`
 cannot be resolved by a profile bundle. It must therefore *reproduce* the host's
 own modal, not merely look close. The anatomy and metrics below were measured in
-the shipped stylesheet (`dsh-web-frontend/dist/assets/index-CSAdOBx6.css`, modules
-`_1ytzq_`/`_1cz0t_`/`_1ulci_`), which is the reference for any restyle:
+the shipped stylesheet modules (`_1ytzq_`/`_1cz0t_`/`_1ulci_`), which are the
+reference for any restyle. The asset file names are content-hashed and change
+between Harness releases; locate them under the installed
+`@deepseek-ai/dsh-web-frontend/dist/assets/` and package `*.module.css` files:
 
 | Part | Host value |
 |---|---|
@@ -257,8 +262,8 @@ Two more content rules the same review settled:
 - A Host answer with no `error` string must not surface an English placeholder.
   `error.unknown` is the translated sentence; the inline error shows it alone and
   the notice shows it alone, while a real host reason keeps the
-  `notice.failed` `{message}` wrapper. `notice.partial` lists at most three
-  surviving ids before `…`, because the count is the message.
+  `notice.failed` `{message}` wrapper. `notice.partial.one` / `.other` list at
+  most three surviving ids before `…`, because the count is the message.
 
 ### Every theme token you name must exist (a real trap)
 
@@ -269,20 +274,21 @@ the dialog fell back to the browser's default white panel: correct-looking in
 light theme, a white slab in dark theme. That is the "dialog theme is not in
 sync with the DeepSeek Harness UI" report.
 
-There are 183 `--ds*`/`--dsh*`/`--dsw-*` names shipped; the surface token is
-`--dsw-alias-bg-layer-2`. Do not guess a token name — dump the list and check:
+The surface token is `--dsw-alias-bg-layer-2`. Do not guess a token name: token
+definitions live across the installed `@deepseek-ai/*` packages — the content-
+hashed `dsh-web-frontend/dist/assets/*.css` shell, per-package
+`src/client/*.module.css` files (for example `dsh-client-ui-primitives`), and a
+few runtime values such as `--dsh-hairline-width`, which
+`dsh-client-ui-theme/src/client/styles.ts` publishes from JavaScript. Grep the
+installed packages for `--ds…:` definitions and confirm runtime tokens in the
+theme source before naming a new one. In the 0.2.2-rc.5 install the frontend
+asset was `index-B-Ft6Qw2.css` and the `--dsh-hairline-width` token was absent
+from CSS because the theme script publishes it.
 
-```powershell
-# names come from the two shipped stylesheets
-$css = 'index-CSAdOBx6.css','vendor-DV2921Zo.css' | ForEach-Object {
-  Get-Content "<install dir>\node_modules\@deepseek-ai\dsh-web-frontend\dist\assets\$_" -Raw
-}
-[regex]::Matches($css -join '', '--ds[a-zA-Z0-9-]+') | ForEach-Object Value | Sort-Object -Unique
-```
-
-The client harness enforces this (see Verification): it reads the stylesheet text
-the plugin injects and fails if any `var(--ds...)` it names is missing from the
-shipped list, or if the removed `--dsw-alias-bg-overlay` reappears.
+`test/client.test.mjs` guards the two known traps in the injected stylesheet:
+the surface must use `--dsw-alias-bg-layer-2` and the removed
+`--dsw-alias-bg-overlay` must not reappear. A new token still needs the manual
+check against the installed assets.
 
 ### macOS: the desktop window is not a document
 
@@ -328,7 +334,7 @@ A purge removes every durable trace of the session:
 | Pinned set | `workspaceRegistry.unpinSession(id)` |
 | Projection checkpoint | `ctx.sessionProjectionCache.table.delete(id)` — the owning domain — with a directory scan as the file fallback |
 | Running work | `ctx.parallel('workspace/session-stop', { sessionId })`, plus `agent.cancel({ kind: 'disposed' })` and a bounded `whenIdle()` |
-| Terminals | `ctx.get('terminals').list(agent)` then `terminals.kill(agent, id, 'session deleted')`, before the agent entry goes |
+| Terminals | `ctx.get('terminals').list(agent)` then `terminals.kill(agent, snapshot.sessionId, 'session deleted')` (the shipped snapshot field is `sessionId`), before the agent entry goes |
 | Every open window | the store's `session/disposed` edge, which `dsh-api-session-controller` turns into `api-session/removed`; a session with no live entry is announced directly |
 | Subagent sessions | every descendant the session started, each purged with the full table above, deepest first |
 
@@ -343,9 +349,9 @@ descendant sessions**. A purge that only removed the root left every child log o
 disk, which is exactly the "I deleted the session but its agents are still
 there" report.
 
-So the purge resolves the subtree first and deletes it **deepest-first**, each
-descendant getting the same nine steps. Three sources are unioned, because each
-one alone is incomplete:
+So the purge stops the root's work first, then resolves the subtree and deletes
+it **deepest-first**, each descendant getting the same nine steps. Three sources
+are unioned, because each one alone is incomplete:
 
 | Source | Why it is needed |
 |---|---|
@@ -367,8 +373,8 @@ Rules, all verified against the shipped code and the reference projects:
   which keeps the lineage resolvable for anything reading it mid-purge.
 - **A descendant that cannot be removed is reported, not swallowed.** It lands in
   `report.descendants` with `ok: false` and its error, the Host logs a warning,
-  and the client's success notice becomes the `notice.partial` variant naming the
-  count. The root is still gone; the failure is visible.
+  and the client's success notice becomes the `notice.partial.one/.other`
+  variant naming the count. The root is still gone; the failure is visible.
 - **An orphan is a child whose parent directory is already gone.** It is still
   found (the header names the parent id) and still deleted with the parent id.
   What is *not* deleted is a session nothing points at: with no reachable parent
@@ -396,9 +402,11 @@ the session leaves both artifacts behind, and while the session stays resident
 `dsh-session-query`'s `listSessions()` keeps merging it into the Session list —
 which is the "it comes back after a reload" report.
 
-The purge therefore runs, in this order. Before step 1 it resolves the subtree
-and stops the root's work; the descendants are then purged deepest-first, each
-one running the same nine steps, and the root runs them last:
+The purge therefore runs, in this order. Before step 1 it stops the root's work
+across every candidate id spelling (so a running root cannot spawn a child the
+walk misses), then resolves the subtree; the descendants are purged
+deepest-first, each one running the same nine steps, and the root runs them
+last:
 
 1. cancel the turn and await idle (bounded, 15 s);
 2. `archiveSession(id, { stopActivity: true })` **and** a direct
@@ -411,15 +419,24 @@ one running the same nine steps, and the root runs them last:
 6. drop the projection-cache row through its domain;
 7. remove the log directories (repeating the sweep, because step 4's drain can
    re-create one);
-8. sleep one bounded settle, sweep the log once more, and drop the checkpoint
-   again — the dispose-time checkpoint has landed by now;
+8. for a detached live entry, keep re-checking for a bounded grace window
+   (`DRAIN_GRACE_MS`, in `DRAIN_SETTLE_MS` steps): sleep one settle, run
+   `deleteSessionLog` again (which itself requires a clean pass), and drop the
+   checkpoint again — the dispose-time log drain and cache write are not awaited
+   by the store, so a slow disk can land them after the first sweep;
 9. detach the workspace accounting, clear the archive/pin sets, and drop the
    registry's private header index.
 
-Step 8 is why the checkpoint is deleted twice: the first pass clears what was
-there, the second clears what the dispose wrote. Doing step 9 last is the other
-half of the "Ungrouped" fix — a failed removal must not leave a half-deleted
-session detached from its group.
+Step 8 is why the checkpoint is deleted more than once: the first pass clears
+what was there, later passes clear what the dispose wrote. Doing step 9 last is
+the other half of the "Ungrouped" fix — a failed removal must not leave a
+half-deleted session detached from its group.
+
+Failures in the removal itself are fatal, not warnings: a failed live detach,
+agent-registry detach, checkpoint row/file removal, log removal, or workspace
+detach makes the operation reject (after trying every candidate) so the route or
+tool reports failure instead of a partial delete as success. A session with no
+trace at all is still the only case that raises `SESSION_NOT_FOUND`.
 
 ### The id has two spellings
 
@@ -446,7 +463,10 @@ exist before its log directory does. `sweepOrphanedCheckpoints` is therefore a
 separate exported operation behind the `sweep_orphaned_checkpoints` tool, and it
 guards itself three ways: a live store entry is kept, a checkpoint newer than
 24 hours is kept, and only an id with no log directory in any project is
-removed. `dryRun` defaults to true.
+removed. `dryRun` defaults to true. Both DSH id spellings and the transitional
+`--<id>--` checkpoint name are treated as aliases of one identity, an invalid
+`minAgeMs` is rejected, and a failed sessions-root or persistence listing stops
+the sweep instead of deleting on an incomplete witness.
 
 The projection checkpoint is a derived fold shortcut, so a leftover row is
 inert — but it holds a copy of the folded conversation text, the title and the
@@ -486,10 +506,13 @@ not a success.
 `SessionPersistence` has no delete API (it has create/open/stat/list) and the
 `list()/stat()` pair rescans the filesystem, so removing the directory really
 removes the session for every reader. But a second purge of the same id must not
-become an error the user cannot get out of: when the log, the accounting rows and
-the checkpoint are all already absent, the route answers
-`200 { ok: true, alreadyAbsent: true }` and still announces the removal, so the
-window drops a stale row. Only a truly unknown id is a `SESSION_NOT_FOUND`.
+become an error the user cannot get out of: when the log, the live entries, the
+terminals, the accounting rows, the registry sets/indexes and the checkpoint are
+all already absent, the route answers `200 { ok: true, alreadyAbsent: true }`
+and still announces the removal, so the window drops a stale row. Only a truly
+unknown id is a `SESSION_NOT_FOUND`. The orphan sweep also fails closed: an
+unreadable sessions root or a failing persistence listing stops it before it
+deletes anything.
 
 ### The Session list is disk ∪ memory — detach the entry, then announce
 
@@ -500,11 +523,14 @@ why the browser's list could keep showing a purged session, re-grouped under
 already-deleted log — the "it only moves the session to Ungrouped" report.
 
 Removing the files is not enough on its own, and neither is assuming the store
-has no unload path: `@deepseek-ai/dsh-session`'s store exposes
-`detachEntered(entry)`, its own teardown path. It deletes the entry, drops the
-attachment, and emits `session/disposed`. `dsh-session-manager-new` and
-`dsh-plugin-session-delete` both call it, and so does this purge. The entered
-record is at `ctx.sessions.store.get(id)`.
+has no unload path: the runtime `SessionStore` behind `ctx.sessions`
+(`@deepseek-ai/dsh-session-store`) exposes `detachEntered(entry)` as a
+TypeScript-private method that survives on the compiled prototype. It deletes
+the entry, drops the module-private attachment, and emits `session/disposed`.
+`dsh-session-manager-new` and `dsh-plugin-session-delete` both call it, and so
+does this purge. The entered record is read from `ctx.sessions.store.get(id)`;
+`store` is likewise a compiled private field (the public interface exposes only
+`get`/`list`/`flush`). There is no `attachments` table on the service.
 
 The removal is then announced through the shipped notification path, not a
 client refresh:
@@ -700,68 +726,50 @@ Before calling a change done:
 Rendered appearance in the browser is **not** verified by these steps — this
 project has no browser control. Say so rather than claiming a visual check.
 
-### The three out-of-browser harnesses
+### The committed test suite and CI
 
-All live in `%TEMP%\dshpurge-verify\`, outside this repository, and drive the
-real files from disk — nothing is stubbed except the framework itself. They load
-the **compiled** artifacts, so a stale `dist/` is caught rather than hidden.
-Regenerate `dist/` with `pnpm run build` before running them.
+`pnpm test` runs `pnpm run build && node --test`. The files under `test/` load
+the **compiled** artifacts and drive real temporary directories under a
+throwaway `DSH_HOME`; nothing touches a user profile. They replace the old
+out-of-repo `%TEMP%\dshpurge-verify\` harnesses, which are not available here.
 
-- `verify-build.mjs` checks the shipped shapes, the identity invariants and the
-  language coverage: `dist/index.js` is ESM with the object default export (a
-  bare-function default would silently discard `inject`), `dist/client.js` has no
-  top-level `import`/`export` (it is concatenated into one classic script),
-  neither artifact still contains TypeScript, the manifest's name/version/
-  author/licence/repository/description/keywords are the expected ones, the
-  bundle entry name equals the package name, `locale/` covers exactly the nine
-  languages with the brand title, and the Vietnamese copy never says
-  "phiên chat".
-- `verify-host.mjs` imports `dist/index.js` and runs `purgeSession`,
-  `previewPurge` and `sweepOrphanedCheckpoints` against a throwaway `DSH_HOME`
-  fixture. Its scenarios are the cascade (a root with a child, a grandchild, a
-  seeded fork and a bystander: the two descendants go deepest-first, the fork and
-  the bystander keep their logs, workspaces, archive/pin sets and checkpoints),
-  orphaned children whose parent directory is already gone, a hand-edited cycle
-  that must terminate, the routes and the agent tool, and the orphan sweep's
-  three guards. Its fakes model the two shipped residue sources: the fake
-  persistence drain **deliberately re-creates the target's log directory** on
-  `session/disposed`, and the fake projection cache keeps an in-memory table the
-  sweep can inspect. It asserts the cancel/idle/flush/detach order, the terminal
-  close before the agent entry goes, the log and checkpoint removals *after* that
-  re-creation, the domain-level row drop, the workspace/archive/pin/header-index
-  detachments, that descendants are detached before the root and the root is
-  stopped before its children are touched, the route's 400 / 200
-  already-absent / 200 ok answers, that a second purge is `alreadyAbsent` rather
-  than an error, that an unknown id is `SESSION_NOT_FOUND`, and the platform
-  seams (a `~`-prefixed `DSH_HOME` is not resolved against the working
-  directory).
-- `verify.js` loads `dist/client.js` through `window.__ModuleLoader__.load`, with
-  a faithful copy of the shipped `defineStore`/`createSnapshotStore`, a minimal
-  React, and a fake context that records registrations. It then walks the
-  rendered dialog tree, presses the confirm button, and checks the label, the
-  preview request, the extra descendant line and its Vietnamese wording, the
-  purge route, the Vietnamese notice (including the partial variant when a
-  descendant survives), the settle, that Escape and Cancel settle without
-  purging while a backdrop click does not settle, and that the Session list is
-  *not* re-pulled. It also checks the injected CSS against the shipped token
-  list (`tokens.json`, dumped from the two stylesheets) and against the host's
-  dialog metrics.
+- `test/build.test.mjs` checks the shipped shapes, the identity invariants and
+  the language coverage: `dist/index.js` is ESM with the object default export,
+  `dist/client.js` is a classic script with no module syntax, the manifest's
+  name/version/author/licence/repository/description/keywords are correct, the
+  bundle entry name equals the package name, no install-time lifecycle script
+  exists, and `locale/` covers exactly the nine languages with the brand title
+  and no "phiên chat".
+- `test/paths.test.mjs`, `logs.test.mjs`, `checkpoints.test.mjs`,
+  `lineage.test.mjs` and `sweep.test.mjs` cover the encoding vectors, log
+  sweeps/retries and failure reasons, checkpoint rows + files and failure
+  propagation, the descendant walk (forks excluded, cycles/depth capped), and
+  the orphan sweep's age/live/log/legacy-alias/fail-closed guards.
+- `test/purge.test.mjs`, `routes-tools.test.mjs` and `helpers.mjs` import
+  `dist/index.js` and the host modules, then exercise the whole delete chain:
+  terminal close (including the real `sessionId` snapshot field and `kill`
+  returning `false`), flush/detach order and hard failure, the store-delete
+  fallback, checkpoint/workspace failures, late dispose-time log and checkpoint
+  writes, the cascade leaving forks/bystanders intact, stop-session across id
+  spellings, stopping the root before the walk, routes, and the three tools.
+- `test/client.test.mjs` plus `browser-harness.mjs` load `dist/client.js`
+  through `window.__ModuleLoader__.load` with a minimal React hooks renderer,
+  fake DOM and `defineStore`, then drive the menu action, preview, confirm,
+  partial/network/blank failures, double-click guard, Escape/Cancel/backdrop,
+  focus restoration, `aria-busy`, all nine dictionaries and the CSS token traps.
 
-Run all three with the Harness's own Node:
+CI lives in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) and runs
+`pnpm install --frozen-lockfile`, `pnpm run typecheck`, `pnpm run build`,
+`git diff --exit-code -- dist` and `pnpm test` on `ubuntu-latest`,
+`macos-latest` and `windows-latest`. Keep `dist/` rebuilt in every commit that
+changes `src/`, or the drift check fails.
 
-```powershell
-$env:ELECTRON_RUN_AS_NODE = '1'
-& $env:DSH_NODE_EXECUTABLE "$env:TEMP\dshpurge-verify\verify-build.mjs"
-& $env:DSH_NODE_EXECUTABLE "$env:TEMP\dshpurge-verify\verify-host.mjs"
-& $env:DSH_NODE_EXECUTABLE "$env:TEMP\dshpurge-verify\verify.js"
-```
+### A real-home smoke check, still without touching a user session
 
-### A real-home purge, still without touching a user session
-
-The three harnesses stub the framework. To exercise the real `DSH_HOME` — the
+The committed suite stubs the framework. To exercise the real `DSH_HOME` — the
 actual `storages` layout, the actual encoding — without deleting anything the
-user owns, write a disposable fixture under a project key nothing else uses and
-purge it with a bare context:
+user owns, write a disposable fixture under a project key nothing else uses in
+a temporary home and purge it with a bare context:
 
 ```js
 const mod = await import('file:///D:/DevSpace/dsh-purge-session/dist/index.js')
@@ -776,7 +784,8 @@ both are gone, that `report.checkpointRemoved` is true, that
 same script against `sweepOrphanedCheckpoints` with `dryRun: true` to see what
 the sweep would remove from the real home before it removes anything.
 
-Delete temp fixture homes (`%TEMP%\dsh-purge-home-*`) after a run.
+Delete the temporary fixture home after a run. The repository's own tests do
+not require a real profile; `pnpm test` is the acceptance gate.
 
 ### Installing from the URL
 
@@ -819,7 +828,7 @@ version string in either artifact. To cut a release:
 1. bump `version` (`major` for the identity invariants above, `minor` for a new
    user-visible capability, `patch` for a fix),
 2. rebuild `dist/` with `pnpm run build`,
-3. run the three harnesses,
+3. run `pnpm run typecheck` and `pnpm test` (CI runs the same on three OSes),
 4. commit with a `release` scope, for example:
 
 ```

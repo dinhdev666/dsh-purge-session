@@ -24,6 +24,7 @@ cd dsh-purge-session
 pnpm install
 pnpm run build        # tsc -p tsconfig.json -> dist/
 pnpm run typecheck    # tsc -p tsconfig.json --noEmit
+pnpm test             # builds dist/ then runs node --test on the committed suite
 ```
 
 There is deliberately **no `prepare` script**. pnpm refuses to install a
@@ -44,10 +45,12 @@ Requirements:
 | Path | What it is |
 |---|---|
 | [`src/index.ts`](src/index.ts) | Host half entry point: the `apply`/`inject` object and the public API re-exports. |
-| [`src/host/`](src/host) | Host half by concern: `paths.ts` (the on-disk contract), `services.ts` (the Cordis service lookups), `lineage.ts` (the descendant walk), `logs.ts` (the durable log), `checkpoints.ts` (the derived projection checkpoint), `sweep.ts` (the orphaned-checkpoint repair), `wait.ts` (the bounded waits), `errors.ts` (what a failure is, and the shared warning line), `report.ts` (what an operation answers), `purge.ts` (the deletion itself), `routes.ts` (the two exact `/api` routes), `tools.ts` (the two agent tools). |
+| [`src/host/`](src/host) | Host half by concern: `paths.ts` (the on-disk contract), `services.ts` (the Cordis service lookups), `lineage.ts` (the descendant walk), `logs.ts` (the durable log), `checkpoints.ts` (the derived projection checkpoint), `sweep.ts` (the orphaned-checkpoint repair), `wait.ts` (the bounded waits), `errors.ts` (what a failure is, and the shared warning line), `report.ts` (what an operation answers), `purge.ts` (the deletion itself), `routes.ts` (the two exact `/api` routes), `tools.ts` (the three agent tools). |
 | [`src/client.ts`](src/client.ts) | Browser half: the Session context-menu action, the confirmation dialog, and the nine dictionaries. One file by necessity — the host concatenates it into a single classic script. |
 | [`src/dsh.d.ts`](src/dsh.d.ts) | Ambient types for the Host services and the browser module-loader surface. |
 | `dist/` | **Generated.** The shipped artifacts. Never edit these by hand. |
+| [`test/`](test) | The committed `node:test` suite: host fixtures, routes/tools, a fake-browser client harness and build-invariant checks. |
+| [`.github/workflows/`](.github/workflows) | GitHub Actions CI: typecheck, build with a `dist/` drift check, and the full suite on Linux, macOS and Windows. |
 | [`locale/`](locale) | Plugin Manager metadata (`meta.title`, `meta.description`), one file per language. |
 | [`cordis.patch.yml`](cordis.patch.yml) | The Loader patch that composes the bundle into a profile. |
 | [`tools/`](tools) | Development helpers: `asar-node.ps1` reads Harness sources out of the installed ASAR, `render-svg.py` rasterizes `icon.svg`, `dsh-session-wording.json` is the session terminology dumped from the shipped `ui-workspace` dictionary. |
@@ -62,7 +65,7 @@ do not "tidy" them.
    name in `cordis.patch.yml` must be **exactly the same string**. The entry
    name is the specifier the Loader resolves inside the profile and the key the
    Plugin Manager addresses the row by; a mismatch makes the row unaddressable.
-   `verify-build.mjs` asserts the equality.
+   `test/build.test.mjs` asserts the equality.
 2. **`version` is `1.0.0`.** That is the first stable line; a change that alters
    the package name, the entry points, or the on-disk contract the Host relies on
    is a major bump.
@@ -103,29 +106,36 @@ endings before committing.
 ### Deletion changes are risky
 
 A purge touches the user's real data. If you change the deletion order, the id
-handling, or the projection-cache path, extend the host harness first and make it
+handling, or the projection-cache path, extend the host tests first and make them
 fail, then fix the code. `AGENTS.md` explains which step exists for which reason.
 
 ## Verification
 
 The repository has no browser control, so visual checks are manual. Everything
-else is automated.
+else is automated by the committed suite and by GitHub Actions.
 
 ```sh
 pnpm run typecheck
-pnpm run build
+pnpm test            # pnpm run build && node --test
 ```
 
-Then run the three harnesses. They live outside the repository, in
-`%TEMP%\dshpurge-verify\` on Windows (or your equivalent temp directory), so they
-cannot be published by accident, and they load the **compiled** artifacts so a
-stale `dist/` is caught rather than hidden.
+`pnpm test` builds `dist/` first and then runs the tests against the **compiled**
+artifacts, so a stale build is caught rather than hidden. The suite uses only
+Node's built-in test runner and temporary `DSH_HOME` fixtures; it never touches
+your real profile.
 
-| Harness | What it proves |
+| File | What it proves |
 |---|---|
-| `verify-build.mjs` | `dist/index.js` is the object-shaped ESM export the Loader needs; `dist/client.js` is a classic script with no module syntax; neither artifact still contains TypeScript; the manifest's identity, description and topic-shaped keywords are correct; the bundle entry name equals the package name; every language is present in both the dictionaries and `locale/`, with the brand title. |
-| `verify-host.mjs` | The delete chain end to end against a disposable `DSH_HOME`: cancel → idle → flush → terminal close → detach → checkpoint drop → log removal, including fakes that deliberately re-create artifacts on `session/disposed`. |
-| `verify.js` | The browser half under a fake module table: menu contribution, dialog anatomy, the exact route call, the Vietnamese copy, and that the Session list is not re-pulled. |
+| `test/build.test.mjs` | Package/API/identity invariants: object-shaped ESM default export, classic-script client, manifest identity/scripts/keywords, `dist/` module shapes, nine locale files with one brand title. |
+| `test/paths.test.mjs`, `test/logs.test.mjs`, `test/checkpoints.test.mjs`, `test/lineage.test.mjs`, `test/sweep.test.mjs` | Path encoding, log sweeps/retries, checkpoint row+file removal, family resolution deepest-first with cycle/depth guards, and the orphan sweep's age/live/log/fail-closed guards. |
+| `test/purge.test.mjs`, `test/routes-tools.test.mjs` | The delete chain end to end against disposable `DSH_HOME` fixtures: terminal close, flush/detach order and failures, late dispose-time writes, workspace/archive/pin cleanup, fork/bystander preservation, routes, `preview_purge`, `purge_session`, `sweep_orphaned_checkpoints`. |
+| `test/client.test.mjs` (+ `test/browser-harness.mjs`) | The compiled browser half under a fake module table, minimal React hooks and fake DOM: menu contribution, dialog anatomy/focus, preview/confirm routes, nine dictionaries, partial/network/blank errors, single-submit guard, Escape/Cancel/backdrop. |
+
+The CI workflow in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs
+`pnpm install --frozen-lockfile`, `pnpm run typecheck`, `pnpm run build`,
+`git diff --exit-code -- dist` and `pnpm test` on `ubuntu-latest`,
+`macos-latest` and `windows-latest`. A `dist/` change without a matching
+`src/` rebuild fails the workflow.
 
 If you install the plugin into a profile, reload it (disable and re-enable the
 row in the Plugin Manager) before testing — the bundle is a link to the working

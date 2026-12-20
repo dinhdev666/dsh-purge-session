@@ -1,15 +1,16 @@
 /**
  * DSH Purge Session — the agent tools.
  *
- * Two tools, both backed by the same operations the sidebar action uses: an
- * agent can delete one session with its whole subtree, and can inspect (or
- * repair) the projection checkpoints earlier purges left behind.
+ * Three tools, all backed by the same operations the sidebar action uses: an
+ * agent can preview a session's subtree, delete one session with its whole
+ * subtree, and inspect (or repair) the projection checkpoints earlier purges
+ * left behind.
  *
  * The output contract is shared, because every answer here is one line of text:
  * a tool result the model reads, not a UI document.
  */
 
-import { purgeSession } from './purge.js'
+import { previewPurge, purgeSession } from './purge.js'
 import { sweepOrphanedCheckpoints } from './sweep.js'
 
 /** One message rendered for a tool result or a UI notice. */
@@ -47,14 +48,62 @@ export function purgeSessionTool(ctx: DshContext): DshToolRegistration {
         throw new Error('purge_session requires a sessionId')
       }
       const report = await purgeSession(ctx, sessionId)
-      const children = report.descendants.length === 0
-        ? ''
-        : ` ${report.descendants.length} subagent session(s) it started were removed with it.`
+      const removedChildren = report.descendants.filter((entry) => entry.ok)
       const failed = report.descendants.filter((entry) => !entry.ok)
       const failure = failed.length === 0
         ? ''
         : ` ${failed.length} could not be removed: ${failed.map((entry) => entry.id).join(', ')}.`
+      if (report.alreadyAbsent) {
+        // The root itself had no trace left; only descendants were removed.
+        const count = removedChildren.length
+        const children = count === 0
+          ? ''
+          : ` ${count} subagent ${count === 1 ? 'session it started was' : 'sessions it started were'} removed with it.`
+        return `Session ${report.sessionId} was already absent.${children}${failure} This cannot be undone.`
+      }
+      const removedCount = removedChildren.length
+      const children = removedCount === 0
+        ? ''
+        : ` ${removedCount} subagent ${removedCount === 1 ? 'session it started was' : 'sessions it started were'} removed with it.`
       return `Deleted session ${report.sessionId}. Its log, workspace accounting, live entry, and registry entries were removed.${children}${failure} This cannot be undone.`
+    },
+  }
+}
+
+/**
+ * `preview_purge`: report which subagent sessions a purge would take along.
+ *
+ * Read-only: it runs the same family walk as `purge_session` and returns the
+ * count and each descendant id with its depth (deepest first) without touching
+ * the log, the checkpoint or any registry.
+ *
+ * @param ctx - Host context carrying the Harness services.
+ * @returns the tool registration.
+ */
+export function previewPurgeTool(ctx: DshContext): DshToolRegistration {
+  return {
+    name: 'preview_purge',
+    description: 'Report which subagent sessions purging one session would delete, without removing anything. Inspect the cascade before calling purge_session. Lists each descendant session id with its depth, deepest first.',
+    parameters: {
+      sessionId: {
+        type: 'string',
+        required: true,
+        description: 'Identity of the session to inspect, for example "session-1a2b3c4d".',
+      },
+    },
+    output: TEXT_OUTPUT,
+    async execute(args: Record<string, unknown>): Promise<string> {
+      const sessionId = args?.sessionId
+      if (typeof sessionId !== 'string' || sessionId.length === 0) {
+        throw new Error('preview_purge requires a sessionId')
+      }
+      const report = await previewPurge(ctx, sessionId)
+      if (report.total === 0) {
+        return `No subagent sessions would be deleted with session ${report.sessionId}.`
+      }
+      const count = report.total
+      const list = report.descendants.map((entry) => `${entry.id} (depth ${entry.depth})`).join(', ')
+      return `${count} subagent ${count === 1 ? 'session' : 'sessions'} would be deleted with session ${report.sessionId}: ${list}.`
     },
   }
 }
@@ -92,9 +141,20 @@ export function sweepOrphanedCheckpointsTool(ctx: DshContext): DshToolRegistrati
       })
       if (report.orphans.length === 0) return 'No orphaned session checkpoints were found.'
       const list = report.orphans.join(', ')
-      return report.dryRun
-        ? `${report.orphans.length} orphaned session checkpoint(s) found: ${list}. Nothing was removed; pass dryRun: false to remove them.`
-        : `Removed ${report.removed.length} orphaned session checkpoint(s): ${list}.`
+      const count = report.orphans.length
+      const noun = count === 1 ? 'checkpoint' : 'checkpoints'
+      if (report.dryRun) {
+        return `${count} orphaned session ${noun} found: ${list}. Nothing was removed; pass dryRun: false to remove them.`
+      }
+      if (report.removed.length === 0) {
+        return `Found ${count} orphaned session ${noun}: ${list}. ${count} could not be removed.`
+      }
+      const remaining = report.orphans.filter((id) => !report.removed.includes(id))
+      let summary = `Removed ${report.removed.length} of ${count} orphaned session ${noun}: ${report.removed.join(', ')}.`
+      if (remaining.length > 0) {
+        summary += ` ${remaining.length} could not be removed: ${remaining.join(', ')}.`
+      }
+      return summary
     },
   }
 }

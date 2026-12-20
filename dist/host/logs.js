@@ -20,13 +20,16 @@
  *
  * The store's dispose-time drain appends buffered events through the still-open
  * write handle, so a directory removed a moment too early is re-created by that
- * drain. Each pass re-checks every candidate and the loop stops as soon as a
- * pass finds nothing left, so the common case costs one pass and a late drain
- * costs one more.
+ * drain. Each pass re-checks every candidate; success requires one complete
+ * pass that neither removes nor fails on anything. A pass that removed
+ * something or hit a transient error is followed by a bounded settle and
+ * another pass, and a final verification pass catches a late re-creation.
+ * Failures from earlier passes are not sticky: only the final state matters.
  */
 import { rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { dshHome, encodeSegment, listDirectories, sessionDir, sessionIdVariants, } from './paths.js';
+import { errorMessage } from './errors.js';
 import { DRAIN_SETTLE_MS, sleep } from './wait.js';
 /** How many times the purge re-sweeps for a log directory a late drain re-created. */
 const SWEEP_ATTEMPTS = 3;
@@ -66,17 +69,26 @@ export async function sessionLogCandidates(header, variants) {
  * Remove one candidate session directory when it is present.
  *
  * @param dir - absolute candidate path.
- * @returns `'removed'`, `'absent'`, or `'failed'`.
+ * @returns `'removed'`, `'absent'`, or the failure reason.
  */
 async function removeDirectory(dir) {
-    const present = await stat(dir).then((entry) => entry.isDirectory(), () => false);
+    let present;
+    try {
+        present = (await stat(dir)).isDirectory();
+    }
+    catch (error) {
+        const code = error.code;
+        if (code === 'ENOENT' || code === 'ENOTDIR')
+            return 'absent';
+        return { error: errorMessage(error) };
+    }
     if (!present)
         return 'absent';
     try {
         await rm(dir, { recursive: true, force: true });
     }
-    catch {
-        return 'failed';
+    catch (error) {
+        return { error: errorMessage(error) };
     }
     return 'removed';
 }
@@ -87,21 +99,20 @@ async function removeDirectory(dir) {
  * @returns what this pass removed, what it could not remove, and whether it removed anything.
  */
 export async function sweepSessionLog(candidates) {
-    const removed = [];
+    const removed = new Set();
     const failures = [];
     let found = false;
     for (const dir of candidates) {
         const outcome = await removeDirectory(dir);
         if (outcome === 'removed') {
             found = true;
-            if (!removed.includes(dir))
-                removed.push(dir);
+            removed.add(dir);
         }
-        else if (outcome === 'failed') {
-            failures.push(dir);
+        else if (typeof outcome === 'object') {
+            failures.push(`${dir}: ${outcome.error}`);
         }
     }
-    return { removed, failures, found };
+    return { removed: [...removed], failures, found };
 }
 /**
  * Delete every on-disk directory that belongs to one session.
@@ -113,22 +124,30 @@ export async function sweepSessionLog(candidates) {
  */
 export async function deleteSessionLog(id, header, variants) {
     const candidates = await sessionLogCandidates(header, variants);
-    const removed = [];
-    const failures = [];
+    const removed = new Set();
+    const addRemoved = (directories) => {
+        for (const dir of directories)
+            removed.add(dir);
+    };
+    // Success requires one complete pass that finds nothing left. A pass that
+    // removed something, or failed to, is followed by a settle and another pass;
+    // this both retries transient failures and catches a directory a late drain
+    // re-created.
     for (let attempt = 0; attempt < SWEEP_ATTEMPTS; attempt++) {
         const sweep = await sweepSessionLog(candidates);
-        for (const dir of sweep.removed)
-            if (!removed.includes(dir))
-                removed.push(dir);
-        failures.push(...sweep.failures);
-        if (!sweep.found)
-            break;
-        // Give the dispose-time drain a moment to land before the final check.
-        if (attempt < SWEEP_ATTEMPTS - 1)
-            await sleep(DRAIN_SETTLE_MS);
+        addRemoved(sweep.removed);
+        if (sweep.removed.length === 0 && sweep.failures.length === 0)
+            return [...removed];
+        // Give the dispose-time drain a moment to land before the next check.
+        await sleep(DRAIN_SETTLE_MS);
     }
-    if (failures.length > 0) {
-        throw new Error(`could not remove every session directory for "${id}": ${failures.join('; ')}`);
+    const verification = await sweepSessionLog(candidates);
+    addRemoved(verification.removed);
+    if (verification.failures.length > 0) {
+        throw new Error(`could not remove every session directory for "${id}": ${verification.failures.join('; ')}`);
     }
-    return removed;
+    if (verification.removed.length > 0) {
+        throw new Error(`session directories for "${id}" were re-created after the final sweep: ${verification.removed.join('; ')}`);
+    }
+    return [...removed];
 }

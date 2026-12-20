@@ -24,7 +24,7 @@
  */
 
 import { readdir, stat } from 'node:fs/promises'
-import type { Stats } from 'node:fs'
+import type { Dirent, Stats } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 
@@ -169,23 +169,32 @@ export function projectionRoot(): string {
   return dshHome('storages', 'session_projcache', 'sessions')
 }
 
+/** Whether an fs error only means the path does not exist. */
+function isMissingPath(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && (error as NodeJS.ErrnoException).code === 'ENOENT'
+}
+
 /**
  * The sub-directories of one directory, as absolute paths.
  *
- * An unreadable directory answers `[]` rather than throwing: every caller uses
- * this to enumerate candidates, and a profile that never wrote the directory is
- * not a failure. The caller decides what an empty listing means.
+ * A directory that was never written answers `[]`: a profile without logs or
+ * checkpoints is not an error. Every other failure is rethrown — swallowing a
+ * permission or layout error would make a purge report success without removing
+ * anything, and would let the orphan sweep mistake an unreadable sessions root
+ * for "no session has a log" and delete live checkpoints.
  *
  * @param dir - absolute directory to enumerate.
  * @returns the directory entries, in directory order.
  */
 export async function listDirectories(dir: string): Promise<string[]> {
+  let entries: Dirent[]
   try {
-    const entries = await readdir(dir, { withFileTypes: true })
-    return entries.filter((entry) => entry.isDirectory()).map((entry) => join(dir, entry.name))
-  } catch {
-    return []
+    entries = await readdir(dir, { withFileTypes: true })
+  } catch (error) {
+    if (isMissingPath(error)) return []
+    throw error
   }
+  return entries.filter((entry) => entry.isDirectory()).map((entry) => join(dir, entry.name))
 }
 
 /** One JSON document found in a storage directory. */
@@ -202,35 +211,35 @@ interface JsonDocument {
  * Every `.json` document directly inside one storage directory.
  *
  * Both readers of the projection cache need the same listing — the purge to
- * find one session's checkpoint, the orphan sweep to age every checkpoint — and
- * both must treat an unreadable directory as "nothing here" rather than as a
- * failure: a profile that never wrote a checkpoint is not an error.
+ * find one session's checkpoint, the orphan sweep to age every checkpoint. A
+ * directory that was never written is "nothing here"; any other listing or
+ * stat failure is rethrown so neither reader mistakes an unreadable store for
+ * an empty one. Each entry is stated in parallel while directory order is kept.
  *
  * @param root - absolute storage directory.
  * @returns the documents, in directory order.
  */
 export async function listJsonDocuments(root: string): Promise<JsonDocument[]> {
-  let entries: string[]
+  let names: string[]
   try {
-    entries = await readdir(root)
-  } catch {
-    return []
+    names = (await readdir(root)).filter((name) => name.endsWith('.json'))
+  } catch (error) {
+    if (isMissingPath(error)) return []
+    throw error
   }
-  const documents: JsonDocument[] = []
-  for (const name of entries) {
-    if (!name.endsWith('.json')) continue
+  return Promise.all(names.map(async (name) => {
     const file = join(root, name)
     const stats = await statOrNull(file)
-    documents.push({ name, file, stats })
-  }
-  return documents
+    return { name, file, stats }
+  }))
 }
 
-/** `stat` one path, answering `undefined` instead of throwing. */
+/** `stat` one path, answering `undefined` only when it vanished (ENOENT). */
 async function statOrNull(file: string): Promise<Stats | undefined> {
   try {
     return await stat(file)
-  } catch {
+  } catch (error) {
+    if (!isMissingPath(error)) throw error
     return undefined
   }
 }
