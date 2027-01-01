@@ -15,9 +15,13 @@ import {
   age,
   createContext,
   exists,
+  fakeAgents,
   fakePersistence,
   fakeProjectionCache,
   fakeSessions,
+  fakeTerminals,
+  fakeWorkspace,
+  fakeWorkspaceRegistry,
   makeEntry,
   makeHome,
   makeLogDir,
@@ -74,10 +78,12 @@ test('the purge route maps SessionNotFoundError to a successful alreadyAbsent an
   const { sessions } = fakeSessions()
   const { persistence } = fakePersistence([])
   const { cache } = fakeProjectionCache()
-  const { ctx } = createContext({ sessions, sessionPersistence: persistence, sessionProjectionCache: cache })
+  const { ctx, emitted } = createContext({ sessions, sessionPersistence: persistence, sessionProjectionCache: cache })
   const response = await createPurgeRoute(ctx)(request(PURGE_PATH, 'session-gone'))
   assertJsonResponse(response, 200)
   assert.deepEqual(await response.json(), { ok: true, sessionId: 'session-gone', alreadyAbsent: true })
+  const removedEvents = emitted.filter((entry) => entry.event === 'api-session/removed').map((entry) => entry.args[0])
+  assert.deepEqual(removedEvents, ['session-gone'], 'a stale browser row must be dropped by the removal event')
 })
 
 test('the purge route maps a real failure to a 500 JSON answer', async (t) => {
@@ -123,9 +129,50 @@ test('the preview route reports the family without touching it', async (t) => {
     sessionId: root,
     descendants: [{ id: child, depth: 1 }],
     total: 1,
+    exists: true,
+    directories: [rootDir],
+    checkpoint: false,
+    live: false,
+    agent: false,
+    workspaces: [],
+    archived: false,
+    pinned: false,
   })
   assert.equal(await exists(rootDir), true)
   assert.equal(await exists(childDir), true)
+})
+
+test('the preview route reports the root trace without touching it', async (t) => {
+  const home = await makeHome(t)
+  const id = 'session-rich-preview'
+  const dir = await makeLogDir(home, '/work/app', id)
+  const checkpoint = await writeAt(join(projectionRoot(), `${encodeSegment(id)}.json`), '{}')
+  const header = { id, cwd: '/work/app' }
+  const { sessions } = fakeSessions({ entries: [makeEntry(makeSession(id, header))] })
+  const { agents } = fakeAgents({ entries: [{ id, agent: { id, status: 'idle' } }] })
+  const { persistence } = fakePersistence([header])
+  const ws = fakeWorkspace('ws-rich', [id])
+  const { registry } = fakeWorkspaceRegistry({
+    workspaces: [ws.workspace],
+    archived: [id],
+    pinned: [id],
+  })
+  const { ctx } = createContext({ sessions, agents, sessionPersistence: persistence, workspaceRegistry: registry })
+
+  const response = await createPreviewRoute(ctx)(request(PREVIEW_PATH, id))
+  assertJsonResponse(response, 200)
+  const body = await response.json()
+  assert.equal(body.exists, true)
+  assert.deepEqual(body.directories, [dir])
+  assert.equal(body.checkpoint, true)
+  assert.equal(body.live, true)
+  assert.equal(body.agent, true)
+  assert.deepEqual(body.workspaces, ['ws-rich'])
+  assert.equal(body.archived, true)
+  assert.equal(body.pinned, true)
+  assert.equal(await exists(dir), true)
+  assert.equal(await exists(checkpoint), true)
+  assert.equal(ws.workspace.sessionIds.includes(id), true)
 })
 
 test('preview_purge is registered as a read-only agent tool and reports ids with depth', async (t) => {
@@ -171,6 +218,43 @@ test('purge_session validates its sessionId argument', async () => {
   const tool = toolModule.purgeSessionTool(ctx)
   await assert.rejects(() => tool.execute({}), /purge_session requires a sessionId/)
   await assert.rejects(() => tool.execute({ sessionId: '' }), /purge_session requires a sessionId/)
+})
+
+test('purge_session reports only the traces that were actually removed', async (t) => {
+  await makeHome(t)
+  const id = 'session-terminal-only'
+  const owner = { id, status: 'idle' }
+  const { sessions } = fakeSessions()
+  const { agents } = fakeAgents({ get: (key) => (key === id ? owner : undefined) })
+  const { terminals } = fakeTerminals({ listImpl: () => [{ sessionId: 'term-only' }] })
+  const { persistence } = fakePersistence([])
+  const { cache } = fakeProjectionCache()
+  const { ctx } = createContext({ sessions, agents, terminals, sessionPersistence: persistence, sessionProjectionCache: cache })
+  const tool = toolModule.purgeSessionTool(ctx)
+  const answer = await tool.execute({ sessionId: id })
+  assert.match(answer, /closed 1 terminal/i)
+  assert.doesNotMatch(answer, /Its log, workspace accounting, live entry, and registry entries were removed/i)
+})
+
+test('purge_sessions validates input and reports partial failures while continuing', async (t) => {
+  const home = await makeHome(t)
+  const good = 'session-batch-good'
+  const dir = await makeLogDir(home, '/work/app', good)
+  const { persistence } = fakePersistence([])
+  const { cache } = fakeProjectionCache()
+  const { ctx } = createContext({ sessions: fakeSessions().sessions, sessionPersistence: persistence, sessionProjectionCache: cache })
+  const tool = toolModule.purgeSessionsTool(ctx)
+  assert.equal(tool.name, 'purge_sessions')
+  await assert.rejects(() => tool.execute({}), /non-empty sessionIds array/)
+  await assert.rejects(() => tool.execute({ sessionIds: [] }), /non-empty sessionIds array/)
+  await assert.rejects(() => tool.execute({ sessionIds: ['ok', ''] }), /non-empty string/)
+  await assert.rejects(() => tool.execute({ sessionIds: Array.from({ length: 101 }, (_, index) => `s-${index}`) }), /at most 100/)
+
+  const answer = await tool.execute({ sessionIds: [good, 'session-batch-ghost', good] })
+  assert.match(answer, /Deleted 1 of 2 sessions\./)
+  assert.match(answer, new RegExp(`Deleted session ${good}`))
+  assert.match(answer, /Could not delete session session-batch-ghost: session "session-batch-ghost" does not exist/)
+  assert.equal(await exists(dir), false)
 })
 
 test('sweep_orphaned_checkpoints defaults to a dry run and reports the query', async (t) => {

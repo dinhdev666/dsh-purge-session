@@ -45,7 +45,7 @@ Requirements:
 | Path | What it is |
 |---|---|
 | [`src/index.ts`](src/index.ts) | Host half entry point: the `apply`/`inject` object and the public API re-exports. |
-| [`src/host/`](src/host) | Host half by concern: `paths.ts` (the on-disk contract), `services.ts` (the Cordis service lookups), `lineage.ts` (the descendant walk), `logs.ts` (the durable log), `checkpoints.ts` (the derived projection checkpoint), `sweep.ts` (the orphaned-checkpoint repair), `wait.ts` (the bounded waits), `errors.ts` (what a failure is, and the shared warning line), `report.ts` (what an operation answers), `purge.ts` (the deletion itself), `routes.ts` (the two exact `/api` routes), `tools.ts` (the three agent tools). |
+| [`src/host/`](src/host) | Host half by concern: `paths.ts` (the on-disk contract), `services.ts` (the Cordis service lookups), `lineage.ts` (the descendant walk), `logs.ts` (the durable log), `checkpoints.ts` (the derived projection checkpoint), `sweep.ts` (the orphaned-checkpoint repair), `wait.ts` (the bounded waits and timeout environment settings), `errors.ts` (what a failure is, and the shared warning line), `report.ts` (what an operation answers), `purge.ts` (the deletion itself), `routes.ts` (the two exact `/api` routes), `tools.ts` (the four agent tools). |
 | [`src/client.ts`](src/client.ts) | Browser half: the Session context-menu action, the confirmation dialog, and the nine dictionaries. One file by necessity — the host concatenates it into a single classic script. |
 | [`src/dsh.d.ts`](src/dsh.d.ts) | Ambient types for the Host services and the browser module-loader surface. |
 | `dist/` | **Generated.** The shipped artifacts. Never edit these by hand. |
@@ -127,15 +127,15 @@ your real profile.
 | File | What it proves |
 |---|---|
 | `test/build.test.mjs` | Package/API/identity invariants: object-shaped ESM default export, classic-script client, manifest identity/scripts/keywords, `dist/` module shapes, nine locale files with one brand title. |
-| `test/paths.test.mjs`, `test/logs.test.mjs`, `test/checkpoints.test.mjs`, `test/lineage.test.mjs`, `test/sweep.test.mjs` | Path encoding, log sweeps/retries, checkpoint row+file removal, family resolution deepest-first with cycle/depth guards, and the orphan sweep's age/live/log/fail-closed guards. |
-| `test/purge.test.mjs`, `test/routes-tools.test.mjs` | The delete chain end to end against disposable `DSH_HOME` fixtures: terminal close, flush/detach order and failures, late dispose-time writes, workspace/archive/pin cleanup, fork/bystander preservation, routes, `preview_purge`, `purge_session`, `sweep_orphaned_checkpoints`. |
-| `test/client.test.mjs` (+ `test/browser-harness.mjs`) | The compiled browser half under a fake module table, minimal React hooks and fake DOM: menu contribution, dialog anatomy/focus, preview/confirm routes, nine dictionaries, partial/network/blank errors, single-submit guard, Escape/Cancel/backdrop. |
+| `test/paths.test.mjs`, `test/wait.test.mjs`, `test/logs.test.mjs`, `test/checkpoints.test.mjs`, `test/lineage.test.mjs`, `test/sweep.test.mjs` | Path encoding, timeout defaults/overrides/validation, log sweeps/retries, checkpoint row+file removal, family resolution deepest-first with cycle/depth guards, and the orphan sweep's age/live/log/grouping/fail-closed guards. |
+| `test/purge.test.mjs`, `test/routes-tools.test.mjs` | The delete chain end to end against disposable `DSH_HOME` fixtures: terminal close, flush/detach order and failures, bounded header reads, late dispose-time writes, workspace/archive/pin cleanup and restoration on failure, cascade re-walking, fork/bystander preservation, routes, `preview_purge`, `purge_session`, `purge_sessions`, `sweep_orphaned_checkpoints`. |
+| `test/client.test.mjs` (+ `test/browser-harness.mjs`) | The compiled browser half under a fake module table, minimal React hooks and fake DOM: menu contribution, dialog anatomy/focus/scroll lock, preview/confirm routes, request timeouts, nine dictionaries, partial/network/blank errors, single-submit guard, Escape/Cancel/backdrop. |
 
 The CI workflow in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs
 `pnpm install --frozen-lockfile`, `pnpm run typecheck`, `pnpm run build`,
-`git diff --exit-code -- dist` and `pnpm test` on `ubuntu-latest`,
-`macos-latest` and `windows-latest`. A `dist/` change without a matching
-`src/` rebuild fails the workflow.
+`git diff --exit-code -- dist` and `pnpm test` on `ubuntu-latest` (Node 20 and
+22), `macos-latest` (Node 22) and `windows-latest` (Node 22). A `dist/` change
+without a matching `src/` rebuild fails the workflow.
 
 If you install the plugin into a profile, reload it (disable and re-enable the
 row in the Plugin Manager) before testing — the bundle is a link to the working

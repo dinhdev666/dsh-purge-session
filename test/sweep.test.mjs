@@ -192,3 +192,34 @@ test('sweepOrphanedCheckpoints does not report an orphan as removed when its cac
   assert.deepEqual(report.removed, [])
   assert.equal(await exists(orphan), true)
 })
+
+test('sweepOrphanedCheckpoints groups current and transitional files of one session id', async (t) => {
+  const { ctx } = await fixture(t)
+  const id = 'session-legacy-dup'
+  const current = await oldCheckpoint(encodeSegment(id))
+  const legacy = await oldCheckpoint(encodeSegment(projectKey(id)))
+
+  const report = await sweepOrphanedCheckpoints(ctx, { dryRun: false })
+  assert.deepEqual(report.orphans, [id])
+  assert.deepEqual(report.removed, [id])
+  assert.equal(await exists(current), false)
+  assert.equal(await exists(legacy), false)
+})
+
+test('sweepOrphanedCheckpoints leaves all files of an id when its cache row cannot be deleted', async (t) => {
+  await makeHome(t)
+  await mkdir(projectionRoot(), { recursive: true })
+  const id = 'session-legacy-stuck'
+  const current = await oldCheckpoint(encodeSegment(id))
+  const legacy = await oldCheckpoint(encodeSegment(projectKey(id)))
+  const cache = { table: { async delete() { throw new Error('cache domain closed') } } }
+  const { ctx } = createContext({
+    sessionProjectionCache: cache,
+    sessionPersistence: fakePersistence([]).persistence,
+  })
+  const report = await sweepOrphanedCheckpoints(ctx, { dryRun: false })
+  assert.deepEqual(report.orphans, [id])
+  assert.deepEqual(report.removed, [])
+  assert.equal(await exists(current), true)
+  assert.equal(await exists(legacy), true)
+})

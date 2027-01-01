@@ -29,7 +29,7 @@ import { errorMessage, warn } from './errors.js'
  * @param variants - candidate identities.
  * @returns absolute file paths, in directory order.
  */
-async function checkpointFiles(variants: string[]): Promise<string[]> {
+export async function checkpointFiles(variants: string[]): Promise<string[]> {
   const segments = new Set<string>()
   for (const variant of variants) {
     segments.add(`${encodeSegment(variant)}.json`)

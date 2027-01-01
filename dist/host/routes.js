@@ -12,7 +12,7 @@
  * registered route answers **401** — that is the proof the route exists.
  */
 import { errorMessage, SessionNotFoundError } from './errors.js';
-import { previewPurge, purgeSession } from './purge.js';
+import { announceRemoval, previewPurge, purgeSession } from './purge.js';
 /** Exact route below `/api` that serves one purge request. */
 export const PURGE_PATH = '/api/dsh-purge-session/purge';
 /** Browser-relative form of {@link PURGE_PATH}; the page resolves it against its document base. */
@@ -75,7 +75,12 @@ export function createPurgeRoute(ctx) {
         // gone: answering success lets the browser close the dialog and refresh
         // the row away, instead of reporting that a departed session cannot be
         // deleted.
-        ? json({ ok: true, sessionId, alreadyAbsent: true }, 200)
+        ? (() => {
+            // A session with no live entry has no store disposal to announce, so
+            // emit the removal here to drop any stale row the browser still holds.
+            announceRemoval(ctx, sessionId);
+            return json({ ok: true, sessionId, alreadyAbsent: true }, 200);
+        })()
         : json({ ok: false, error: errorMessage(error) }, 500));
 }
 /**

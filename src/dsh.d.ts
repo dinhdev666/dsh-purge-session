@@ -163,6 +163,7 @@ interface DshWorkspaceRegistry {
   archiveSession(id: string, options?: { stopActivity?: boolean }): Promise<void>
   unarchiveSession(id: string): Promise<void>
   unpinSession(id: string): Promise<void>
+  pinSession?(id: string): Promise<void>
 }
 
 /**

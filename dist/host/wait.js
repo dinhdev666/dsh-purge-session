@@ -5,10 +5,30 @@
  * an idle callback that never fires must not turn a delete into a hang. A
  * timeout only costs a re-sweep, never the deletion itself.
  */
+/** Defaults for the bounded waits; overridable through `DSH_PURGE_*` env vars. */
+const DEFAULT_IDLE_TIMEOUT_MS = 15_000;
+const DEFAULT_DRAIN_SETTLE_MS = 250;
+const DEFAULT_DRAIN_GRACE_MS = 1000;
+/**
+ * Read one finite, non-negative millisecond setting from the environment.
+ * An absent, blank or invalid value falls back to the built-in default so a
+ * typo cannot turn a bounded delete into an unbounded one.
+ */
+function readTimeoutEnv(name, fallback) {
+    const raw = process.env[name];
+    if (raw === undefined || raw.trim() === '')
+        return fallback;
+    const value = Number(raw);
+    return Number.isFinite(value) && value >= 0 ? value : fallback;
+}
 /** How long the purge waits for a cancelled turn to go idle before deleting anyway. */
-export const IDLE_TIMEOUT_MS = 15_000;
+export function idleTimeoutMs() {
+    return readTimeoutEnv('DSH_PURGE_IDLE_TIMEOUT_MS', DEFAULT_IDLE_TIMEOUT_MS);
+}
 /** How long the purge waits for the store's dispose-time drain to settle. */
-export const DRAIN_SETTLE_MS = 250;
+export function drainSettleMs() {
+    return readTimeoutEnv('DSH_PURGE_DRAIN_SETTLE_MS', DEFAULT_DRAIN_SETTLE_MS);
+}
 /**
  * How long the purge keeps re-checking a detached session's log and checkpoint
  * for late dispose-time writes. The store's `session/disposed` listeners start
@@ -16,7 +36,13 @@ export const DRAIN_SETTLE_MS = 250;
  * write after the first settle; the bounded grace window gives those writes a
  * chance to land and be swept again.
  */
-export const DRAIN_GRACE_MS = 1000;
+export function drainGraceMs() {
+    return readTimeoutEnv('DSH_PURGE_DRAIN_GRACE_MS', DEFAULT_DRAIN_GRACE_MS);
+}
+/** How long reading a durable header may wait before the purge moves on. */
+export function headerTimeoutMs() {
+    return readTimeoutEnv('DSH_PURGE_HEADER_TIMEOUT_MS', idleTimeoutMs());
+}
 /** A promise that settles after `ms`, keeping the event loop alive until it does. */
 export function sleep(ms) {
     return new Promise((settle) => { setTimeout(settle, ms); });

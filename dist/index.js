@@ -32,7 +32,7 @@
  * | `host/tools.ts` | the three agent tools |
  */
 import { createPreviewRoute, createPurgeRoute, PREVIEW_PATH, PREVIEW_ROUTE, PURGE_PATH, PURGE_ROUTE } from './host/routes.js';
-import { previewPurgeTool, purgeSessionTool, sweepOrphanedCheckpointsTool } from './host/tools.js';
+import { previewPurgeTool, purgeSessionTool, purgeSessionsTool, sweepOrphanedCheckpointsTool } from './host/tools.js';
 import { connectionService, toolsService } from './host/services.js';
 export { PREVIEW_PATH, PREVIEW_ROUTE, PURGE_PATH, PURGE_ROUTE };
 export { previewPurge, purgeSession } from './host/purge.js';
@@ -75,6 +75,7 @@ export function apply(ctx) {
     const tools = toolsService(ctx);
     if (tools !== undefined) {
         ctx.effect(() => tools.register(purgeSessionTool(ctx)), 'dsh-purge-session: purge_session tool');
+        ctx.effect(() => tools.register(purgeSessionsTool(ctx)), 'dsh-purge-session: purge_sessions tool');
         ctx.effect(() => tools.register(previewPurgeTool(ctx)), 'dsh-purge-session: preview_purge tool');
         ctx.effect(() => tools.register(sweepOrphanedCheckpointsTool(ctx)), 'dsh-purge-session: sweep_orphaned_checkpoints tool');
     }

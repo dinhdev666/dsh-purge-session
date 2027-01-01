@@ -13,7 +13,7 @@
  */
 
 import { errorMessage, SessionNotFoundError } from './errors.js'
-import { previewPurge, purgeSession } from './purge.js'
+import { announceRemoval, previewPurge, purgeSession } from './purge.js'
 
 /** Exact route below `/api` that serves one purge request. */
 export const PURGE_PATH = '/api/dsh-purge-session/purge'
@@ -106,7 +106,12 @@ export function createPurgeRoute(ctx: DshContext): (request: Request) => Promise
       // gone: answering success lets the browser close the dialog and refresh
       // the row away, instead of reporting that a departed session cannot be
       // deleted.
-      ? json({ ok: true, sessionId, alreadyAbsent: true } satisfies PurgeAnswer, 200)
+      ? (() => {
+          // A session with no live entry has no store disposal to announce, so
+          // emit the removal here to drop any stale row the browser still holds.
+          announceRemoval(ctx, sessionId)
+          return json({ ok: true, sessionId, alreadyAbsent: true } satisfies PurgeAnswer, 200)
+        })()
       : json({ ok: false, error: errorMessage(error) } satisfies PurgeAnswer, 500),
   )
 }

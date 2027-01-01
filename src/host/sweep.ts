@@ -130,20 +130,29 @@ export async function sweepOrphanedCheckpoints(
   const removed: string[] = []
   const kept: string[] = []
   const now = Date.now()
+  const groups = new Map<string, { id: string; aliases: Set<string>; files: string[] }>()
   for (const { name, file, stats } of await listJsonDocuments(projectionRoot())) {
     if (stats === undefined || !stats.isFile()) continue
+    if (now - stats.mtimeMs < minAgeMs) continue
     const checkpoint = checkpointAliases(name.slice(0, -'.json'.length))
     if (checkpoint === undefined) continue
-    const { id, aliases } = checkpoint
-    if (now - stats.mtimeMs < minAgeMs) continue
-    if (aliases.some((alias) => known.has(encodeSegment(alias)))) continue
-    if (aliases.some((alias) => sessions?.get(alias) !== undefined)) {
+    let group = groups.get(checkpoint.id)
+    if (group === undefined) {
+      group = { id: checkpoint.id, aliases: new Set(), files: [] }
+      groups.set(checkpoint.id, group)
+    }
+    for (const alias of checkpoint.aliases) group.aliases.add(alias)
+    group.files.push(file)
+  }
+  const table = projectionCacheService(ctx)?.table
+  for (const { id, aliases, files } of groups.values()) {
+    if ([...aliases].some((alias) => known.has(encodeSegment(alias)))) continue
+    if ([...aliases].some((alias) => sessions?.get(alias) !== undefined)) {
       kept.push(id)
       continue
     }
     orphans.push(id)
     if (dryRun) continue
-    const table = projectionCacheService(ctx)?.table
     if (table !== undefined) {
       let tableFailure: unknown
       for (const alias of aliases) {
@@ -160,12 +169,16 @@ export async function sweepOrphanedCheckpoints(
         continue
       }
     }
-    try {
-      await rm(file, { force: true })
-      removed.push(id)
-    } catch (error) {
-      warn(ctx, `could not remove the orphaned checkpoint "${id}"`, error)
+    let fileFailure = false
+    for (const file of files) {
+      try {
+        await rm(file, { force: true })
+      } catch (error) {
+        fileFailure = true
+        warn(ctx, `could not remove the orphaned checkpoint "${id}"`, error)
+      }
     }
+    if (!fileFailure) removed.push(id)
   }
   return { orphans, removed, kept, dryRun }
 }

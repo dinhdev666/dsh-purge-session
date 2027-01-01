@@ -30,7 +30,7 @@ import { rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { dshHome, encodeSegment, listDirectories, sessionDir, sessionIdVariants, } from './paths.js';
 import { errorMessage } from './errors.js';
-import { DRAIN_SETTLE_MS, sleep } from './wait.js';
+import { drainSettleMs, sleep } from './wait.js';
 /** How many times the purge re-sweeps for a log directory a late drain re-created. */
 const SWEEP_ATTEMPTS = 3;
 /**
@@ -64,6 +64,28 @@ export async function sessionLogCandidates(header, variants) {
             candidates.add(join(project, segment));
     }
     return [...candidates];
+}
+/**
+ * The candidate directories that actually exist on disk right now.
+ *
+ * The preview reports this list without removing anything. A missing path is
+ * simply absent; any other filesystem error is rethrown so an unreadable root
+ * is not reported as "no log".
+ */
+export async function existingSessionLogDirectories(header, variants) {
+    const present = [];
+    for (const dir of await sessionLogCandidates(header, variants)) {
+        try {
+            if ((await stat(dir)).isDirectory())
+                present.push(dir);
+        }
+        catch (error) {
+            const code = error.code;
+            if (code !== 'ENOENT' && code !== 'ENOTDIR')
+                throw error;
+        }
+    }
+    return present;
 }
 /**
  * Remove one candidate session directory when it is present.
@@ -139,7 +161,7 @@ export async function deleteSessionLog(id, header, variants) {
         if (sweep.removed.length === 0 && sweep.failures.length === 0)
             return [...removed];
         // Give the dispose-time drain a moment to land before the next check.
-        await sleep(DRAIN_SETTLE_MS);
+        await sleep(drainSettleMs());
     }
     const verification = await sweepSessionLog(candidates);
     addRemoved(verification.removed);
