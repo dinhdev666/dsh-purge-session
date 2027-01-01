@@ -47,10 +47,10 @@
  * is), `report.ts` (what an operation answers).
  */
 
-import { deleteProjectionCheckpoint } from './checkpoints.js'
+import { checkpointFiles, deleteProjectionCheckpoint } from './checkpoints.js'
 import { errorMessage, SessionNotFoundError, warn } from './errors.js'
 import { collectDescendants } from './lineage.js'
-import { deleteSessionLog } from './logs.js'
+import { deleteSessionLog, existingSessionLogDirectories } from './logs.js'
 import { sessionIdVariants } from './paths.js'
 import type { DescendantPurge, PreviewReport, PurgeReport } from './report.js'
 import {
@@ -60,7 +60,7 @@ import {
   terminalsService,
   workspaceRegistryService,
 } from './services.js'
-import { bounded, DRAIN_GRACE_MS, DRAIN_SETTLE_MS, IDLE_TIMEOUT_MS, sleep } from './wait.js'
+import { bounded, drainGraceMs, drainSettleMs, headerTimeoutMs, idleTimeoutMs, sleep } from './wait.js'
 
 /**
  * Resolve the session header, preferring the live session and falling back to
@@ -72,15 +72,25 @@ async function readHeader(ctx: DshContext, variants: string[]): Promise<DshSessi
   const persistence = sessionPersistenceService(ctx)
   if (persistence === undefined) return undefined
   for (const variant of variants) {
+    const opening = persistence.open(variant, 'read')
+    let handle: DshPersistenceHandle | undefined
     try {
-      const handle = await persistence.open(variant, 'read')
-      try {
-        if (handle.header !== undefined) return handle.header
-      } finally {
-        await handle.close()
-      }
+      handle = await bounded(opening, headerTimeoutMs())
     } catch {
       // Try the next spelling; only a complete miss is reported as unknown.
+    }
+    if (handle === undefined) {
+      // A late open still has to close its handle, even though the purge has
+      // already moved on from this spelling.
+      void opening.then((late) => {
+        try { void Promise.resolve(late.close()).catch(() => {}) } catch { /* best effort */ }
+      }, () => {})
+      continue
+    }
+    try {
+      if (handle.header !== undefined) return handle.header
+    } finally {
+      try { await bounded(handle.close(), headerTimeoutMs()) } catch { /* handle timeout is best effort */ }
     }
   }
   return undefined
@@ -128,31 +138,42 @@ function cancelAgent(ctx: DshContext, id: string): DshAgent | undefined {
  * @param variants - candidate identities.
  */
 async function stopSessionWork(ctx: DshContext, variants: string[]): Promise<void> {
-  let agent: DshAgent | undefined
+  const agents = agentsService(ctx)
+  const waited = new Set<DshAgent>()
+  const waits: Promise<void>[] = []
   for (const variant of variants) {
-    agent = cancelAgent(ctx, variant)
-    if (agent !== undefined) break
-  }
-  if (agent?.whenIdle !== undefined) {
-    try {
-      await bounded(agent.whenIdle(), IDLE_TIMEOUT_MS)
-    } catch {
-      // A turn that refuses to settle is deleted anyway; the log is removed
-      // below regardless of what the driver was doing.
+    const agent = cancelAgent(ctx, variant)
+    if (agent === undefined || waited.has(agent) || agents === undefined) continue
+    waited.add(agent)
+    if (agent.whenIdle !== undefined) {
+      waits.push((async () => {
+        try {
+          await bounded(agent.whenIdle?.(), idleTimeoutMs())
+        } catch {
+          // A turn that refuses to settle is deleted anyway; the log is removed
+          // below regardless of what the driver was doing.
+        }
+      })())
     }
   }
+  await Promise.all(waits)
 
   const registry = workspaceRegistryService(ctx)
   if (registry !== undefined) {
-    for (const variant of variants) {
-      try {
-        // Archiving is used only as the stop mechanism; the archive entry is
-        // removed again by `clearRegistrySets` further down.
-        await bounded(registry.archiveSession(variant, { stopActivity: true }), IDLE_TIMEOUT_MS)
-      } catch {
-        // A session with nothing running (or an unrecognised spelling) refuses
-        // the archive; that is not a failure of the purge itself.
+    const membership = registryMembership(registry, variants)
+    try {
+      for (const variant of variants) {
+        try {
+          // Archiving is used only as the stop mechanism; the archive/pin state
+          // is restored right after, and a successful purge clears it at the end.
+          await bounded(registry.archiveSession(variant, { stopActivity: true }), idleTimeoutMs())
+        } catch {
+          // A session with nothing running (or an unrecognised spelling) refuses
+          // the archive; that is not a failure of the purge itself.
+        }
       }
+    } finally {
+      await restoreRegistryMembership(ctx, registry, variants, membership)
     }
   }
 
@@ -162,9 +183,61 @@ async function stopSessionWork(ctx: DshContext, variants: string[]): Promise<voi
   if (typeof ctx.parallel === 'function') {
     for (const variant of variants) {
       try {
-        await bounded(ctx.parallel('workspace/session-stop', { sessionId: variant }), IDLE_TIMEOUT_MS)
+        await bounded(ctx.parallel('workspace/session-stop', { sessionId: variant }), idleTimeoutMs())
       } catch {
         // A provider that refuses to stop is logged by the registry, not fatal here.
+      }
+    }
+  }
+}
+
+/** Archive/pin membership of the requested variants before a stop mutates it. */
+interface RegistryMembership {
+  archived: Set<string>
+  pinned: Set<string>
+}
+
+function registryMembership(registry: DshWorkspaceRegistry, variants: string[]): RegistryMembership {
+  const archived = new Set<string>()
+  const pinned = new Set<string>()
+  for (const variant of variants) {
+    try { if (registry.archivedSessionIds?.includes(variant) === true) archived.add(variant) } catch { /* optional state */ }
+    try { if (registry.pinnedSessionIds?.includes(variant) === true) pinned.add(variant) } catch { /* optional state */ }
+  }
+  return { archived, pinned }
+}
+
+/**
+ * Put archive/pin membership back the way it was before `archiveSession` was
+ * used as a stop mechanism. A purge that later fails must not leave the
+ * session archived or unpinned behind the user's back.
+ */
+async function restoreRegistryMembership(
+  ctx: DshContext,
+  registry: DshWorkspaceRegistry,
+  variants: string[],
+  membership: RegistryMembership,
+): Promise<void> {
+  const current = registryMembership(registry, variants)
+  for (const variant of variants) {
+    if (current.archived.has(variant) !== membership.archived.has(variant)) {
+      try {
+        if (membership.archived.has(variant)) await registry.archiveSession(variant, { stopActivity: false })
+        else await registry.unarchiveSession(variant)
+      } catch (error) {
+        warn(ctx, `could not restore archive state for "${variant}"`, error)
+      }
+    }
+    if (current.pinned.has(variant) !== membership.pinned.has(variant)) {
+      try {
+        if (membership.pinned.has(variant)) {
+          if (typeof registry.pinSession === 'function') await registry.pinSession(variant)
+          else warn(ctx, `could not restore pinned state for "${variant}": registry has no pinSession()`)
+        } else {
+          await registry.unpinSession(variant)
+        }
+      } catch (error) {
+        warn(ctx, `could not restore pinned state for "${variant}"`, error)
       }
     }
   }
@@ -203,7 +276,7 @@ async function closeTerminals(ctx: DshContext, variants: string[]): Promise<numb
       const terminalId = snapshot?.sessionId ?? snapshot?.id ?? snapshot?.terminalId
       if (typeof terminalId !== 'string' || terminalId.length === 0) continue
       try {
-        const killed = await bounded(terminals.kill(owner, terminalId, 'session deleted'), IDLE_TIMEOUT_MS)
+        const killed = await bounded(terminals.kill(owner, terminalId, 'session deleted'), idleTimeoutMs())
         // `kill` answers false when the same close is already in flight; only a
         // newly closed terminal counts as closed by this purge.
         if (killed === true) closed += 1
@@ -279,7 +352,7 @@ async function detachLiveSession(ctx: DshContext, variants: string[]): Promise<{
   if (entry === undefined && session === undefined) return { detached: false, disposed: false }
   if (session !== undefined && typeof sessions.flush === 'function') {
     try {
-      await bounded(sessions.flush(session), IDLE_TIMEOUT_MS)
+      await bounded(sessions.flush(session), idleTimeoutMs())
     } catch {
       // The deletion removes the log either way.
     }
@@ -368,17 +441,27 @@ async function clearRegistrySets(ctx: DshContext, variants: string[]): Promise<b
     try { hadTrace ||= knows(registry.archivedSessionIds?.includes(variant)) } catch { /* registry state */ }
     try { hadTrace ||= knows(registry.pinnedSessionIds?.includes(variant)) } catch { /* registry state */ }
   }
+  const failures: string[] = []
   for (const variant of variants) {
     try {
       await registry.unarchiveSession(variant)
-    } catch { /* removing an absent id is a no-op */ }
+    } catch (error) {
+      warn(ctx, `could not unarchive session "${variant}"`, error)
+      failures.push(`could not unarchive "${variant}": ${errorMessage(error)}`)
+    }
     try {
       await registry.unpinSession(variant)
-    } catch { /* removing an absent id is a no-op */ }
+    } catch (error) {
+      warn(ctx, `could not unpin session "${variant}"`, error)
+      failures.push(`could not unpin "${variant}": ${errorMessage(error)}`)
+    }
   }
   for (const variant of variants) {
     try { registry.headers?.delete(variant) } catch { /* private index, best effort */ }
     try { registry.sessionPaths?.delete(variant) } catch { /* private index, best effort */ }
+  }
+  if (failures.length > 0) {
+    throw new Error(`could not clear the workspace registry sets: ${failures.join('; ')}`)
   }
   return hadTrace
 }
@@ -400,7 +483,7 @@ async function clearRegistrySets(ctx: DshContext, variants: string[]): Promise<b
  * @param ctx - Host context.
  * @param id - the removed Session identity.
  */
-function announceRemoval(ctx: DshContext, id: string): void {
+export function announceRemoval(ctx: DshContext, id: string): void {
   try {
     ctx.emit?.('api-session/removed', id)
   } catch (error) {
@@ -420,7 +503,7 @@ function announceRemoval(ctx: DshContext, id: string): void {
  * @param id - Session identity to remove.
  * @returns a report describing what was removed.
  */
-async function purgeOne(ctx: DshContext, id: string): Promise<PurgeReport> {
+async function purgeOne(ctx: DshContext, id: string, options: { alreadyStopped?: boolean } = {}): Promise<PurgeReport> {
   const requested = sessionIdVariants(id)
   const header = await readHeader(ctx, requested)
   // The header is the authority on the session's own id, so its spelling is
@@ -430,7 +513,7 @@ async function purgeOne(ctx: DshContext, id: string): Promise<PurgeReport> {
     ? [...new Set([...requested, ...sessionIdVariants(header.id)])]
     : requested
 
-  await stopSessionWork(ctx, variants)
+  if (options.alreadyStopped !== true) await stopSessionWork(ctx, variants)
   const terminalsClosed = await closeTerminals(ctx, variants)
   const agentsResult = detachLiveAgents(ctx, variants)
   if (agentsResult.failures.length > 0) {
@@ -445,15 +528,18 @@ async function purgeOne(ctx: DshContext, id: string): Promise<PurgeReport> {
   // awaited by the store. Keep re-checking for a bounded grace window so a slow
   // write that lands after the first settle is still removed.
   if (detach.detached) {
-    const deadline = Date.now() + DRAIN_GRACE_MS
-    do {
-      await sleep(DRAIN_SETTLE_MS)
-      const late = await deleteSessionLog(id, header, variants)
-      for (const dir of late) if (!directories.includes(dir)) directories.push(dir)
-      // The dispose-time cache checkpoint wrote its row from the live session;
-      // if it landed late, drop the row and its file again.
-      if (await deleteProjectionCheckpoint(ctx, variants)) checkpointRemoved = true
-    } while (Date.now() < deadline)
+    const grace = drainGraceMs()
+    if (grace > 0) {
+      const deadline = Date.now() + grace
+      do {
+        await sleep(drainSettleMs())
+        const late = await deleteSessionLog(id, header, variants)
+        for (const dir of late) if (!directories.includes(dir)) directories.push(dir)
+        // The dispose-time cache checkpoint wrote its row from the live session;
+        // if it landed late, drop the row and its file again.
+        if (await deleteProjectionCheckpoint(ctx, variants)) checkpointRemoved = true
+      } while (Date.now() < deadline)
+    }
   }
   // Only once the log is confirmed gone is the workspace accounting touched, so
   // a failed removal cannot leave a half-deleted session detached from its
@@ -518,12 +604,25 @@ export async function purgeSession(ctx: DshContext, id: string): Promise<PurgeRe
   // children already running. Stopping does not remove the log, so the walk
   // still sees the complete family.
   await stopSessionWork(ctx, roots)
-  const descendants = await collectDescendants(ctx, roots)
+  let descendants = await collectDescendants(ctx, roots)
+  // Stop every newly discovered descendant and re-walk until the family is
+  // stable: a running child can spawn a grandchild while its own stop is in
+  // flight. The bound mirrors the lineage walk's depth cap.
+  const stopped = new Set<string>()
+  for (let round = 0; round < 32; round++) {
+    const fresh = descendants.filter((entry) => !stopped.has(entry.id))
+    if (fresh.length === 0) break
+    for (const entry of fresh) {
+      stopped.add(entry.id)
+      await stopSessionWork(ctx, sessionIdVariants(entry.id))
+    }
+    descendants = await collectDescendants(ctx, roots)
+  }
 
   const removed: DescendantPurge[] = []
   for (const descendant of descendants) {
     try {
-      const report = await purgeOne(ctx, descendant.id)
+      const report = await purgeOne(ctx, descendant.id, { alreadyStopped: stopped.has(descendant.id) })
       removed.push({ id: descendant.id, depth: descendant.depth, ok: true, directories: report.directories })
     } catch (error) {
       const message = errorMessage(error)
@@ -534,12 +633,13 @@ export async function purgeSession(ctx: DshContext, id: string): Promise<PurgeRe
 
   let root: PurgeReport
   try {
-    root = await purgeOne(ctx, id)
+    root = await purgeOne(ctx, id, { alreadyStopped: true })
   } catch (error) {
     // The root may be gone while its children were not (an earlier partial
     // purge): the children were still real residue and are now removed, so the
     // request succeeded. Only a family with nothing left at all is not found.
     if (!(error instanceof SessionNotFoundError) || removed.length === 0) throw error
+    announceRemoval(ctx, id)
     return {
       sessionId: id,
       directories: [],
@@ -568,10 +668,52 @@ export async function previewPurge(ctx: DshContext, id: string): Promise<Preview
   if (typeof id !== 'string' || id.length === 0) {
     throw new TypeError('preview requires a non-empty sessionId')
   }
-  const descendants = await collectDescendants(ctx, sessionIdVariants(id))
+  const requested = sessionIdVariants(id)
+  const header = await readHeader(ctx, requested)
+  const variants = typeof header?.id === 'string' && header.id.length > 0
+    ? [...new Set([...requested, ...sessionIdVariants(header.id)])]
+    : requested
+  const descendants = await collectDescendants(ctx, requested)
+  const directories = await existingSessionLogDirectories(header, variants)
+  let checkpoint = false
+  try {
+    checkpoint = (await checkpointFiles(variants)).length > 0
+  } catch (error) {
+    warn(ctx, 'could not inspect the projection checkpoint directory', error)
+  }
+  const live = liveEntry(ctx, variants)
+  const livePresent = live.session !== undefined || live.entry !== undefined
+  const agents = agentsService(ctx)
+  let agent = false
+  for (const variant of variants) {
+    if (agents?.get(variant) !== undefined) { agent = true; break }
+  }
+  const registry = workspaceRegistryService(ctx)
+  const workspaces: string[] = []
+  if (registry !== undefined) {
+    try {
+      for (const workspace of registry.list()) {
+        if (variants.some((variant) => workspace.sessionIds?.includes(variant))) workspaces.push(workspace.id)
+      }
+    } catch (error) {
+      warn(ctx, 'could not inspect workspace accounting for the preview', error)
+    }
+  }
+  const membership = registry === undefined ? { archived: new Set<string>(), pinned: new Set<string>() } : registryMembership(registry, variants)
+  const archived = membership.archived.size > 0
+  const pinned = membership.pinned.size > 0
   return {
     sessionId: id,
     descendants: descendants.map((entry) => ({ id: entry.id, depth: entry.depth })),
     total: descendants.length,
+    exists: header !== undefined || directories.length > 0 || checkpoint || livePresent || agent
+      || workspaces.length > 0 || archived || pinned,
+    directories,
+    checkpoint,
+    live: livePresent,
+    agent,
+    workspaces,
+    archived,
+    pinned,
   }
 }

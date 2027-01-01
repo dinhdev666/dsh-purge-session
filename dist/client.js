@@ -39,6 +39,9 @@ window.__ModuleLoader__.load({
         const PURGE_ROUTE = 'api/dsh-purge-session/purge';
         /** Exact route below `/api` that reports what a purge would remove. */
         const PREVIEW_ROUTE = 'api/dsh-purge-session/preview';
+        /** Client-side guards so a wedged Host cannot leave the dialog busy forever. */
+        const PREVIEW_TIMEOUT_MS = 10_000;
+        const PURGE_TIMEOUT_MS = 600_000;
         /** The plugin's locale namespace. */
         const NS = 'dshPurgeSession';
         /**
@@ -293,11 +296,29 @@ window.__ModuleLoader__.load({
          * @param sessionId - Session identity the request is about.
          * @returns the response and its decoded body, with `answer` undefined when it was not JSON.
          */
-        async function postRoute(route, sessionId) {
+        async function postRoute(route, sessionId, timeoutMs) {
             const url = new URL(`${route}?${new URLSearchParams({ sessionId }).toString()}`, document.baseURI);
-            const response = await fetch(url.href, { method: 'POST' });
-            const answer = await response.json().catch(() => undefined);
-            return { response, answer };
+            const controller = typeof AbortController === 'function' ? new AbortController() : undefined;
+            let timer;
+            try {
+                return await Promise.race([
+                    (async () => {
+                        const response = await fetch(url.href, { method: 'POST', signal: controller?.signal });
+                        const answer = await response.json().catch(() => undefined);
+                        return { response, answer };
+                    })(),
+                    new Promise((_resolve, reject) => {
+                        timer = setTimeout(() => {
+                            controller?.abort();
+                            reject(new Error('request timed out'));
+                        }, timeoutMs);
+                    }),
+                ]);
+            }
+            finally {
+                if (timer !== undefined)
+                    clearTimeout(timer);
+            }
         }
         /**
          * Ask the Host to delete one session.
@@ -310,7 +331,7 @@ window.__ModuleLoader__.load({
             let response;
             let answer;
             try {
-                ({ response, answer } = await postRoute(PURGE_ROUTE, sessionId));
+                ({ response, answer } = await postRoute(PURGE_ROUTE, sessionId, PURGE_TIMEOUT_MS));
             }
             catch {
                 // The request never produced an HTTP answer (offline Host, dropped
@@ -337,7 +358,7 @@ window.__ModuleLoader__.load({
          * @returns the descendant count, or `undefined` when it cannot be read.
          */
         async function previewSession(sessionId) {
-            const { response, answer } = await postRoute(PREVIEW_ROUTE, sessionId);
+            const { response, answer } = await postRoute(PREVIEW_ROUTE, sessionId, PREVIEW_TIMEOUT_MS);
             const parsed = answer;
             if (!response.ok || parsed?.ok !== true || typeof parsed.total !== 'number'
                 || !Number.isInteger(parsed.total) || parsed.total <= 0)
@@ -421,11 +442,20 @@ window.__ModuleLoader__.load({
                 const onKeyDown = (event) => {
                     if (event.key !== 'Tab')
                         return;
-                    const focusable = [...root.querySelectorAll('button:not([disabled])')];
-                    if (focusable.length === 0)
+                    const current = dialogRef.current ?? root;
+                    const focusable = [...current.querySelectorAll('button:not([disabled])')];
+                    if (focusable.length === 0) {
+                        event.preventDefault();
+                        current.focus();
                         return;
+                    }
                     const first = focusable[0];
                     const last = focusable[focusable.length - 1];
+                    if (!focusable.includes(document.activeElement)) {
+                        event.preventDefault();
+                        first.focus();
+                        return;
+                    }
                     if (event.shiftKey && document.activeElement === first) {
                         event.preventDefault();
                         last.focus();
@@ -435,12 +465,22 @@ window.__ModuleLoader__.load({
                         first.focus();
                     }
                 };
-                root.addEventListener('keydown', onKeyDown);
+                document.addEventListener('keydown', onKeyDown);
                 return () => {
-                    root.removeEventListener('keydown', onKeyDown);
+                    document.removeEventListener('keydown', onKeyDown);
                     if (previous !== null && previous.isConnected !== false && typeof previous.focus === 'function')
                         previous.focus();
                 };
+            }, []);
+            // Lock background scrolling while the modal owns the frame; restore the
+            // page's previous inline value when the dialog unmounts.
+            React.useEffect(() => {
+                const body = document.body;
+                if (body === undefined || body === null || body.style === undefined)
+                    return;
+                const previous = body.style.overflow;
+                body.style.overflow = 'hidden';
+                return () => { body.style.overflow = previous; };
             }, []);
             // Report a failure in both places the user looks: the dialog keeps it next
             // to the disabled-in-place confirm button, and the notice carries it to
@@ -510,8 +550,9 @@ window.__ModuleLoader__.load({
                 role: 'dialog',
                 'aria-modal': 'true',
                 'aria-busy': busy,
+                tabIndex: -1,
                 'aria-labelledby': 'dsh-purge-session-title',
-                'aria-describedby': 'dsh-purge-session-description',
+                'aria-describedby': ['dsh-purge-session-description', untitled ? 'dsh-purge-session-id' : null, descendants !== undefined ? 'dsh-purge-session-descendants' : null].filter(Boolean).join(' '),
                 onClick: stopPropagation,
             }, h('div', { className: 'dsh-purge-session__header' }, h('h2', { className: 'dsh-purge-session__title', id: 'dsh-purge-session-title' }, t('confirm.title')), h('button', {
                 type: 'button',
@@ -525,10 +566,10 @@ window.__ModuleLoader__.load({
             // is what stands in for the missing name: the same identifier the
             // Session menu offers to copy, shown in the code font and trimmed with
             // an ellipsis because a UUID outruns the dialog width.
-            h('div', { className: 'dsh-purge-session__intro' }, h('p', { className: 'dsh-purge-session__description', id: 'dsh-purge-session-description' }, untitled ? t('confirm.descriptionUntitled') : t('confirm.description', { title })), untitled ? h('p', { className: 'dsh-purge-session__meta' }, h('span', { className: 'dsh-purge-session__meta-label' }, t('confirm.id')), h('code', { className: 'dsh-purge-session__meta-value', title: request.sessionId }, request.sessionId)) : null, 
+            h('div', { className: 'dsh-purge-session__intro' }, h('p', { className: 'dsh-purge-session__description', id: 'dsh-purge-session-description' }, untitled ? t('confirm.descriptionUntitled') : t('confirm.description', { title })), untitled ? h('p', { className: 'dsh-purge-session__meta', id: 'dsh-purge-session-id' }, h('span', { className: 'dsh-purge-session__meta-label' }, t('confirm.id')), h('code', { className: 'dsh-purge-session__meta-value', title: request.sessionId }, request.sessionId)) : null, 
             // Only when the Host counted descendants: a session that started no
             // subagent says nothing extra, so the common case stays one sentence.
-            descendants === undefined ? null : h('p', { className: 'dsh-purge-session__description dsh-purge-session__descendants' }, t(descendants === 1 ? 'confirm.subagents.one' : 'confirm.subagents.other', { count: descendants }))), error === null && !busy ? null : h('div', { className: 'dsh-purge-session__body' }, busy ? h('p', { className: 'dsh-purge-session__pending', role: 'status' }, t('confirm.pending')) : null, error === null ? null : h('p', { className: 'dsh-purge-session__error', role: 'alert' }, error)), h('div', { className: 'dsh-purge-session__footer' }, h('button', {
+            descendants === undefined ? null : h('p', { className: 'dsh-purge-session__description dsh-purge-session__descendants', id: 'dsh-purge-session-descendants' }, t(descendants === 1 ? 'confirm.subagents.one' : 'confirm.subagents.other', { count: descendants }))), error === null && !busy ? null : h('div', { className: 'dsh-purge-session__body' }, busy ? h('p', { className: 'dsh-purge-session__pending', role: 'status' }, t('confirm.pending')) : null, error === null ? null : h('p', { className: 'dsh-purge-session__error', role: 'alert' }, error)), h('div', { className: 'dsh-purge-session__footer' }, h('button', {
                 type: 'button',
                 className: 'dsh-purge-session__button',
                 ref: cancelRef,

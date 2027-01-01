@@ -20,7 +20,7 @@ the deletion itself.
 | Path | What it is |
 |---|---|
 | [`src/index.ts`](src/index.ts) | Host half entry point: the `apply`/`inject` object the Loader unwraps, and the re-exports of the public API. |
-| [`src/host/`](src/host) | The Host half, split by concern: `paths.ts` (the on-disk contract), `services.ts` (the Cordis service lookups), `lineage.ts` (the descendant walk), `logs.ts` (the durable log: candidate scan, removal and re-sweeps), `checkpoints.ts` (the derived projection checkpoint and its domain-level removal), `sweep.ts` (the orphaned-checkpoint repair), `wait.ts` (the bounded waits), `errors.ts` (what a failure is, and the shared warning line), `report.ts` (what an operation answers), `purge.ts` (the deletion itself), `routes.ts` (the two exact `/api` routes), `tools.ts` (the three agent tools: `preview_purge`, `purge_session`, `sweep_orphaned_checkpoints`). |
+| [`src/host/`](src/host) | The Host half, split by concern: `paths.ts` (the on-disk contract), `services.ts` (the Cordis service lookups), `lineage.ts` (the descendant walk), `logs.ts` (the durable log: candidate scan, removal and re-sweeps), `checkpoints.ts` (the derived projection checkpoint and its domain-level removal), `sweep.ts` (the orphaned-checkpoint repair), `wait.ts` (the bounded waits and `DSH_PURGE_*` timeout settings), `errors.ts` (what a failure is, and the shared warning line), `report.ts` (what an operation answers), `purge.ts` (the deletion itself), `routes.ts` (the two exact `/api` routes), `tools.ts` (the four agent tools: `preview_purge`, `purge_session`, `purge_sessions`, `sweep_orphaned_checkpoints`). |
 | [`src/client.ts`](src/client.ts) | Browser half: the Session context-menu action, the confirmation dialog, and the nine dictionaries. One file by necessity — see "TypeScript is the source". |
 | [`src/dsh.d.ts`](src/dsh.d.ts) | Ambient types for the Harness services and the browser module table, because `@deepseek-ai/*` cannot be imported (see below). |
 | `dist/*.js` | The compiled artifacts a profile loads. **Committed on purpose** and never edited by hand. |
@@ -28,7 +28,7 @@ the deletion itself.
 | `cordis.patch.yml` | The Loader patch that composes the bundle into a profile. |
 | [`tools/`](tools) | `asar-node.ps1` (read Harness sources out of the installed ASAR), `render-svg.py` (SVG rasterizer), `dsh-session-wording.json` (the session terminology dumped from the shipped `ui-workspace` dictionary). |
 | [`test/`](test) | Committed `node:test` suite and fake-browser harness; `pnpm test` builds `dist/` and runs it. |
-| [`.github/workflows/ci.yml`](.github/workflows/ci.yml) | CI on Linux, macOS and Windows: install, typecheck, build, `dist/` drift check, full test suite. |
+| [`.github/workflows/ci.yml`](.github/workflows/ci.yml) | CI on Linux, macOS and Windows (Node 20 on Linux, Node 22 everywhere): install, typecheck, build, `dist/` drift check, full test suite. |
 
 ## The four identity invariants
 
@@ -384,11 +384,14 @@ Rules, all verified against the shipped code and the reference projects:
   believe a delete was complete when it was not.
 
 The dialog asks the Host first: `POST /api/dsh-purge-session/preview?sessionId=…`
-answers `{ ok, total, descendants: [{ id, depth }] }`, and the confirmation adds
-one line — "N subagent sessions started by this session will be deleted with it.
-This cannot be undone." (`confirm.subagents.one/.other`) — only when
+answers `{ ok, total, descendants: [{ id, depth }], exists, directories,
+checkpoint, live, agent, workspaces, archived, pinned }`, and the confirmation
+adds one line — "N subagent sessions started by this session will be deleted
+with it. This cannot be undone." (`confirm.subagents.one/.other`) — only when
 `total > 0`. The preview is an improvement, never a precondition: if the route is
 missing or fails, the dialog simply shows no extra line and the purge still runs.
+The root-trace fields are read-only: the preview never deletes, detaches or
+mutates anything.
 
 ### The order is the whole fix
 
@@ -404,15 +407,20 @@ which is the "it comes back after a reload" report.
 
 The purge therefore runs, in this order. Before step 1 it stops the root's work
 across every candidate id spelling (so a running root cannot spawn a child the
-walk misses), then resolves the subtree; the descendants are purged
+walk misses), resolves the subtree, then stops any newly discovered descendant
+and re-walks until the family is stable; the descendants are purged
 deepest-first, each one running the same nine steps, and the root runs them
-last:
+last. `purgeOne` receives `alreadyStopped` from that pass so each session is
+stopped once rather than again inside its own purge:
 
-1. cancel the turn and await idle (bounded, 15 s);
+1. cancel the turn of every matching agent id spelling and await all of them
+   idle (bounded, 15 s by default);
 2. `archiveSession(id, { stopActivity: true })` **and** a direct
    `workspace/session-stop` dispatch — the archive call is the documented way to
    reach the waterfall, but an already-archived id short-circuits it before
-   dispatching, and the waterfall is what removes the session's scheduled tasks;
+   dispatching, and the waterfall is what removes the session's scheduled tasks.
+   The archive/pin membership is snapshotted before this call and restored right
+   after it, so a later failure cannot leave the session archived or unpinned;
 3. close the agent's terminals, while the agent entry is still resolvable;
 4. detach the live agent-registry entry;
 5. flush, then detach the live entry;
@@ -420,12 +428,13 @@ last:
 7. remove the log directories (repeating the sweep, because step 4's drain can
    re-create one);
 8. for a detached live entry, keep re-checking for a bounded grace window
-   (`DRAIN_GRACE_MS`, in `DRAIN_SETTLE_MS` steps): sleep one settle, run
+   (`drainGraceMs()`, in `drainSettleMs()` steps; defaults 1000 ms / 250 ms): sleep one settle, run
    `deleteSessionLog` again (which itself requires a clean pass), and drop the
    checkpoint again — the dispose-time log drain and cache write are not awaited
    by the store, so a slow disk can land them after the first sweep;
 9. detach the workspace accounting, clear the archive/pin sets, and drop the
-   registry's private header index.
+   registry's private header index. `unarchiveSession` and `unpinSession`
+   failures are collected and reject the purge instead of being swallowed;
 
 Step 8 is why the checkpoint is deleted more than once: the first pass clears
 what was there, later passes clear what the dispose wrote. Doing step 9 last is
@@ -433,10 +442,11 @@ the other half of the "Ungrouped" fix — a failed removal must not leave a
 half-deleted session detached from its group.
 
 Failures in the removal itself are fatal, not warnings: a failed live detach,
-agent-registry detach, checkpoint row/file removal, log removal, or workspace
-detach makes the operation reject (after trying every candidate) so the route or
-tool reports failure instead of a partial delete as success. A session with no
-trace at all is still the only case that raises `SESSION_NOT_FOUND`.
+agent-registry detach, checkpoint row/file removal, log removal, workspace
+detach, or archive/pin cleanup makes the operation reject (after trying every
+candidate) so the route or tool reports failure instead of a partial delete as
+success. A session with no trace at all is still the only case that raises
+`SESSION_NOT_FOUND`.
 
 ### The id has two spellings
 
@@ -454,6 +464,14 @@ unref'd timer lets the event loop drain and the process exit in the middle of a
 deletion that had already decided to proceed (observed as Node's "unsettled
 top-level await" warning). `sleep()`'s timer is referenced for the same reason.
 
+The waits are configurable per process through `DSH_PURGE_IDLE_TIMEOUT_MS`,
+`DSH_PURGE_DRAIN_SETTLE_MS`, `DSH_PURGE_DRAIN_GRACE_MS` and
+`DSH_PURGE_HEADER_TIMEOUT_MS` (finite, non-negative milliseconds; invalid values
+fall back to the defaults). `readHeader` also bounds `persistence.open` and
+`handle.close`, and attaches a late-close handler when an open resolves after
+the timeout so a slow handle is not leaked. A grace of `0` disables the late
+drain loop.
+
 ### Orphaned checkpoints are a separate, opt-in repair
 
 A checkpoint whose session no longer exists is residue from an earlier
@@ -466,7 +484,10 @@ guards itself three ways: a live store entry is kept, a checkpoint newer than
 removed. `dryRun` defaults to true. Both DSH id spellings and the transitional
 `--<id>--` checkpoint name are treated as aliases of one identity, an invalid
 `minAgeMs` is rejected, and a failed sessions-root or persistence listing stops
-the sweep instead of deleting on an incomplete witness.
+the sweep instead of deleting on an incomplete witness. Files for the same
+canonical session id (for example the current `<id>.json` and the transitional
+`--<id>--.json`) are grouped: the id is reported and removed once, only when
+every row and file in the group was deleted successfully.
 
 The projection checkpoint is a derived fold shortcut, so a leftover row is
 inert — but it holds a copy of the folded conversation text, the title and the
@@ -509,8 +530,11 @@ removes the session for every reader. But a second purge of the same id must not
 become an error the user cannot get out of: when the log, the live entries, the
 terminals, the accounting rows, the registry sets/indexes and the checkpoint are
 all already absent, the route answers `200 { ok: true, alreadyAbsent: true }`
-and still announces the removal, so the window drops a stale row. Only a truly
-unknown id is a `SESSION_NOT_FOUND`. The orphan sweep also fails closed: an
+and still announces the removal, so the window drops a stale row. The route
+emits `api-session/removed` in its `SessionNotFoundError` branch, and a root
+that was already absent while only descendants were removed is announced from
+`purgeSession`'s `alreadyAbsent` branch too. Only a truly unknown id is a
+`SESSION_NOT_FOUND`. The orphan sweep also fails closed: an
 unreadable sessions root or a failing persistence listing stops it before it
 deletes anything.
 
@@ -740,29 +764,33 @@ out-of-repo `%TEMP%\dshpurge-verify\` harnesses, which are not available here.
   bundle entry name equals the package name, no install-time lifecycle script
   exists, and `locale/` covers exactly the nine languages with the brand title
   and no "phiên chat".
-- `test/paths.test.mjs`, `logs.test.mjs`, `checkpoints.test.mjs`,
-  `lineage.test.mjs` and `sweep.test.mjs` cover the encoding vectors, log
-  sweeps/retries and failure reasons, checkpoint rows + files and failure
-  propagation, the descendant walk (forks excluded, cycles/depth capped), and
-  the orphan sweep's age/live/log/legacy-alias/fail-closed guards.
+- `test/paths.test.mjs`, `wait.test.mjs`, `logs.test.mjs`,
+  `checkpoints.test.mjs`, `lineage.test.mjs` and `sweep.test.mjs` cover the
+  encoding vectors, timeout defaults/overrides/validation, log sweeps/retries
+  and failure reasons, checkpoint rows + files and failure propagation, the
+  descendant walk (forks excluded, cycles/depth capped), and the orphan sweep's
+  age/live/log/legacy-alias/grouping/fail-closed guards.
 - `test/purge.test.mjs`, `routes-tools.test.mjs` and `helpers.mjs` import
   `dist/index.js` and the host modules, then exercise the whole delete chain:
   terminal close (including the real `sessionId` snapshot field and `kill`
   returning `false`), flush/detach order and hard failure, the store-delete
   fallback, checkpoint/workspace failures, late dispose-time log and checkpoint
   writes, the cascade leaving forks/bystanders intact, stop-session across id
-  spellings, stopping the root before the walk, routes, and the three tools.
+  spellings, stopping the root before the walk, bounded header reads, archive/pin
+  restoration on failure, routes, and the four tools.
 - `test/client.test.mjs` plus `browser-harness.mjs` load `dist/client.js`
   through `window.__ModuleLoader__.load` with a minimal React hooks renderer,
   fake DOM and `defineStore`, then drive the menu action, preview, confirm,
   partial/network/blank failures, double-click guard, Escape/Cancel/backdrop,
-  focus restoration, `aria-busy`, all nine dictionaries and the CSS token traps.
+  focus restoration, scroll lock, busy focus trap, request timeouts,
+  `aria-busy`, all nine dictionaries and the CSS token traps.
 
 CI lives in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) and runs
 `pnpm install --frozen-lockfile`, `pnpm run typecheck`, `pnpm run build`,
 `git diff --exit-code -- dist` and `pnpm test` on `ubuntu-latest`,
-`macos-latest` and `windows-latest`. Keep `dist/` rebuilt in every commit that
-changes `src/`, or the drift check fails.
+`macos-latest` and `windows-latest` (Node 20 on `ubuntu-latest` plus Node 22 on
+all three). Keep `dist/` rebuilt in every commit that changes `src/`, or the
+drift check fails.
 
 ### A real-home smoke check, still without touching a user session
 

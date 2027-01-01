@@ -11,6 +11,7 @@
  */
 import { previewPurge, purgeSession } from './purge.js';
 import { sweepOrphanedCheckpoints } from './sweep.js';
+import { errorMessage } from './errors.js';
 /** One message rendered for a tool result or a UI notice. */
 function text(value) {
     return { type: 'text', text: value };
@@ -20,6 +21,24 @@ const TEXT_OUTPUT = {
     schema: { type: 'string' },
     render: (_args, value) => [text(String(value))],
 };
+/** Summarize only the traces a purge report says were actually removed. */
+function describeRemoved(report) {
+    const parts = [];
+    if (report.directories.length > 0) {
+        parts.push(`removed ${report.directories.length} log ${report.directories.length === 1 ? 'directory' : 'directories'}`);
+    }
+    if (report.checkpointRemoved)
+        parts.push('removed its projection checkpoint');
+    if (report.detached)
+        parts.push('detached its live session entry');
+    if (report.detachedAgents > 0) {
+        parts.push(`detached ${report.detachedAgents} live ${report.detachedAgents === 1 ? 'agent' : 'agents'}`);
+    }
+    if (report.terminalsClosed > 0) {
+        parts.push(`closed ${report.terminalsClosed} ${report.terminalsClosed === 1 ? 'terminal' : 'terminals'}`);
+    }
+    return parts.length > 0 ? `Removed: ${parts.join(', ')}.` : 'Its remaining traces were removed.';
+}
 /**
  * `purge_session`: delete one session and every subagent session it started.
  *
@@ -61,7 +80,7 @@ export function purgeSessionTool(ctx) {
             const children = removedCount === 0
                 ? ''
                 : ` ${removedCount} subagent ${removedCount === 1 ? 'session it started was' : 'sessions it started were'} removed with it.`;
-            return `Deleted session ${report.sessionId}. Its log, workspace accounting, live entry, and registry entries were removed.${children}${failure} This cannot be undone.`;
+            return `Deleted session ${report.sessionId}. ${describeRemoved(report)}${children}${failure} This cannot be undone.`;
         },
     };
 }
@@ -93,12 +112,68 @@ export function previewPurgeTool(ctx) {
                 throw new Error('preview_purge requires a sessionId');
             }
             const report = await previewPurge(ctx, sessionId);
+            const trace = report.exists
+                ? `Root trace: logs ${report.directories.length}, checkpoint ${report.checkpoint ? 'present' : 'absent'}, live ${report.live ? 'present' : 'absent'}, agent ${report.agent ? 'present' : 'absent'}, workspaces ${report.workspaces.length}, archived ${report.archived ? 'yes' : 'no'}, pinned ${report.pinned ? 'yes' : 'no'}.`
+                : 'Root trace: none found.';
             if (report.total === 0) {
-                return `No subagent sessions would be deleted with session ${report.sessionId}.`;
+                return `No subagent sessions would be deleted with session ${report.sessionId}. ${trace}`;
             }
             const count = report.total;
             const list = report.descendants.map((entry) => `${entry.id} (depth ${entry.depth})`).join(', ');
-            return `${count} subagent ${count === 1 ? 'session' : 'sessions'} would be deleted with session ${report.sessionId}: ${list}.`;
+            return `${count} subagent ${count === 1 ? 'session' : 'sessions'} would be deleted with session ${report.sessionId}: ${list}. ${trace}`;
+        },
+    };
+}
+/**
+ * `purge_sessions`: delete several sessions in one call, each independently.
+ *
+ * A failure on one id is reported and the batch continues; duplicate ids are
+ * collapsed so a repeated entry cannot turn a successful delete into a
+ * not-found failure. The cap keeps one tool call from monopolizing the Host.
+ *
+ * @param ctx - Host context carrying the Harness services.
+ * @returns the tool registration.
+ */
+export function purgeSessionsTool(ctx) {
+    return {
+        name: 'purge_sessions',
+        description: 'Permanently delete several sessions in one call, applying the same cascade and cleanup as purge_session to each. A failure on one session is reported and the remaining sessions are still attempted. This cannot be undone.',
+        parameters: {
+            sessionIds: {
+                type: 'array',
+                required: true,
+                description: 'Identities of the sessions to delete, at most 100. Duplicate ids are processed once.',
+            },
+        },
+        output: TEXT_OUTPUT,
+        async execute(args) {
+            const raw = args?.sessionIds;
+            if (!Array.isArray(raw) || raw.length === 0) {
+                throw new Error('purge_sessions requires a non-empty sessionIds array');
+            }
+            if (raw.length > 100)
+                throw new Error('purge_sessions accepts at most 100 sessionIds');
+            for (const id of raw) {
+                if (typeof id !== 'string' || id.length === 0) {
+                    throw new Error('purge_sessions requires every sessionId to be a non-empty string');
+                }
+            }
+            const targets = [...new Set(raw)];
+            const lines = [];
+            let deleted = 0;
+            for (const id of targets) {
+                try {
+                    const report = await purgeSession(ctx, id);
+                    deleted += 1;
+                    const failedDescendants = report.descendants.filter((entry) => !entry.ok).length;
+                    const partial = failedDescendants === 0 ? '' : ` (${failedDescendants} subagent ${failedDescendants === 1 ? 'session' : 'sessions'} could not be removed)`;
+                    lines.push(`Deleted session ${id}${partial}.`);
+                }
+                catch (error) {
+                    lines.push(`Could not delete session ${id}: ${errorMessage(error)}`);
+                }
+            }
+            return [`Deleted ${deleted} of ${targets.length} sessions.`, ...lines].join('\n');
         },
     };
 }

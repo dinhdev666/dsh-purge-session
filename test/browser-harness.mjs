@@ -37,6 +37,7 @@ export function createFakeDocument() {
   const doc = {
     baseURI: 'http://localhost/',
     activeElement: null,
+    body: { style: {} },
     documentElement: { lang: '' },
     head: {
       append(node) {

@@ -152,6 +152,7 @@ export function fakeWorkspaceRegistry({
   onArchive,
   onUnarchive,
   onUnpin,
+  onPin,
 } = {}) {
   const calls = []
   const archivedSet = new Set(archived)
@@ -183,6 +184,11 @@ export function fakeWorkspaceRegistry({
       calls.push(['unpin', id])
       if (onUnpin) await onUnpin(id)
       pinnedSet.delete(id)
+    },
+    async pinSession(id) {
+      calls.push(['pin', id])
+      if (onPin) await onPin(id)
+      pinnedSet.add(id)
     },
   }
   return { registry, calls, archivedSet, pinnedSet }

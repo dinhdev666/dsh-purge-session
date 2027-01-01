@@ -345,3 +345,60 @@ test('focus starts on Cancel, aria-busy tracks the request, and focus returns to
   assert.equal(trigger.focused, 1)
   assert.equal(h.doc.activeElement, trigger)
 })
+
+test('a hanging purge request times out into a localized retryable network error', async () => {
+  const realSetTimeout = globalThis.setTimeout
+  globalThis.setTimeout = (callback, ms, ...args) => realSetTimeout(callback, Math.min(Number(ms) || 0, 20), ...args)
+  try {
+    const h = await bootClient({
+      locale: 'en',
+      fetchImpl: (url) => (url.includes('/preview') ? jsonAnswer({ ok: true, total: 0 }) : new Promise(() => {})),
+    })
+    await h.open()
+    await h.click('Delete')
+    await new Promise((resolve) => realSetTimeout(resolve, 60))
+    await h.flush()
+    const expected = h.dictionaries.dshPurgeSession.en['error.network']
+    assert.ok(h.dialog(), 'dialog must stay open for a retry')
+    assert.ok(h.text().includes(expected))
+    assert.deepEqual(h.notices.at(-1), { text: expected, success: false })
+    assert.equal(h.buttonByText('Delete').props.disabled, false)
+    assert.equal(h.purgeCalls()[0].init.signal instanceof AbortSignal, true, 'request carries an abort signal')
+  } finally {
+    globalThis.setTimeout = realSetTimeout
+  }
+})
+
+test('dialog locks page scroll, traps Tab while busy, and links extra description ids', async () => {
+  let release
+  const h = await bootClient({
+    locale: 'en',
+    fetchImpl: (url) => (url.includes('/preview') ? jsonAnswer({ ok: true, total: 1 }) : new Promise((resolve) => { release = resolve })),
+  })
+  h.doc.body.style.overflow = 'auto'
+  await h.open({ sessionId: 'session-a11y', displayTitle: '   ' })
+  try {
+    const dialog = h.dialog()
+    assert.equal(h.doc.body.style.overflow, 'hidden')
+    assert.equal(dialog.props.tabIndex, -1)
+    const described = dialog.props['aria-describedby']
+    assert.ok(described.includes('dsh-purge-session-description'))
+    assert.ok(described.includes('dsh-purge-session-id'))
+    assert.ok(described.includes('dsh-purge-session-descendants'))
+
+    h.buttonByText('Delete').click()
+    await h.flush()
+    assert.equal(h.buttonByText('Delete').props.disabled, true)
+    const tab = h.doc.dispatchEvent('keydown', { key: 'Tab', shiftKey: false })
+    assert.equal(tab.defaultPrevented, true)
+    assert.equal(h.doc.activeElement, h.dialog(), 'focus stays inside the busy dialog')
+
+    release(jsonAnswer({ ok: true, descendants: [] }))
+    await h.flush()
+    assert.equal(h.dialog(), null)
+    assert.equal(h.doc.body.style.overflow, 'auto')
+  } finally {
+    release?.(jsonAnswer({ ok: true, descendants: [] }))
+    await h.flush()
+  }
+})

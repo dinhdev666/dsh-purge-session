@@ -2,7 +2,7 @@
 
 Permanently delete one session in **DeepSeek Harness** — the durable log, the
 workspace accounting, the live in-memory entries, the archive/pin sets and the
-projection cache. One sidebar action and three agent tools, written in TypeScript,
+projection cache. One sidebar action and four agent tools, written in TypeScript,
 shipped in nine UI languages under the MIT licence.
 
 | | |
@@ -132,12 +132,15 @@ at it.
 
 | Tool | What it does |
 |---|---|
-| `preview_purge` | Reports which subagent sessions a purge of one session would delete, with each id and its depth, without touching anything. |
+| `preview_purge` | Reports the session's remaining traces and which subagent sessions a purge would delete, with each id and its depth, without touching anything. |
 | `purge_session` | Deletes one session by id, together with the subagent sessions it started. The same operation as the sidebar action. |
+| `purge_sessions` | Deletes up to 100 sessions in one call, each independently, reporting per-session results and continuing when one id fails. |
 | `sweep_orphaned_checkpoints` | Reports — and with `dryRun: false`, removes — projection checkpoints whose session no longer exists. This repairs residue left by an earlier incomplete purge. |
 
 `preview_purge` runs the same family walk as `purge_session` and is read-only:
-use it to inspect a cascade before asking for the irreversible delete.
+use it to inspect a cascade before asking for the irreversible delete. Its
+report also names the root session's existing log directories, checkpoint file,
+live store/agent entries, accounting workspaces, and archive/pin membership.
 
 `sweep_orphaned_checkpoints` inspects before it removes: `dryRun` defaults to
 `true`, a checkpoint whose session is still live is kept, a checkpoint newer than
@@ -147,6 +150,19 @@ the transitional `--<id>--` checkpoint name; an invalid `minAgeMs` is rejected,
 and an unreadable log store or persistence listing stops the sweep rather than
 guessing. A checkpoint holds a copy of the folded conversation, so an orphan is
 worth cleaning — but only deliberately.
+
+### Timeout settings
+
+The Host's waits are bounded by defaults that can be overridden per process
+through environment variables. Values are milliseconds and must be finite and
+non-negative; a blank or invalid value falls back to the default.
+
+| Variable | Default | What it bounds |
+|---|---|---|
+| `DSH_PURGE_IDLE_TIMEOUT_MS` | `15000` | Waiting for a cancelled turn to go idle, stopping activity, flushing, and closing terminals. |
+| `DSH_PURGE_DRAIN_SETTLE_MS` | `250` | One settle delay between log sweeps while a dispose-time drain may still land. |
+| `DSH_PURGE_DRAIN_GRACE_MS` | `1000` | Total grace window for late dispose-time log and checkpoint writes after detaching a live session. Set to `0` to disable the grace loop. |
+| `DSH_PURGE_HEADER_TIMEOUT_MS` | idle timeout | Reading and closing a durable session header during purge and preview. |
 
 ## Languages
 
@@ -168,12 +184,16 @@ The Harness writes to disk *after* a session leaves its store: the JSONL
 persistence backend drains buffered events on the `session/disposed` edge
 (re-creating the log directory the purge just deleted) and the projection cache
 writes a durable checkpoint on the same edge (re-creating a copy of the
-conversation). So the purge stops the session's work, closes its terminals,
-flushes it, detaches it from the Session store and the agent registry, drops the
-cached checkpoint through the storage domain that owns it, removes the log, gives
-the dispose-time drain one bounded settle and sweeps again — and only then
-detaches the workspace accounting, so a failed removal cannot leave a
-half-deleted session stranded under “Ungrouped”.
+conversation). So the purge stops the session's work (restoring the prior
+archive/pin membership if the stop succeeded but the purge later fails), closes
+its terminals, detaches the live agent-registry entry, flushes and detaches the
+Session store entry, drops the cached checkpoint through the storage domain that
+owns it, removes the log, and gives the dispose-time drain a bounded grace
+window in which it sweeps again. Only then does it detach the workspace
+accounting, clear archive/pin state and drop the registry header index — so a failed
+removal cannot leave a half-deleted session stranded under “Ungrouped”. A
+failure to clear the archive or pin sets is reported as a purge failure rather
+than silently ignored.
 
 A session is the root of a tree, not a row. Before any of that, the purge stops
 the root's work, then walks the subtree the session started — from the durable
@@ -220,13 +240,14 @@ pnpm test            # builds dist/ then runs node --test
 ```
 
 The committed suite covers the shipped artifact shapes and metadata, path
-encoding, the durable log and checkpoint removal, lineage, the orphan sweep,
-the delete chain against disposable `DSH_HOME` fixtures, the routes and agent
-tools, and the compiled browser half under a fake module table with a minimal
-React/DOM harness. Details are in [CONTRIBUTING.md](CONTRIBUTING.md). GitHub
-Actions runs the same checks on Linux, macOS and Windows. Rendered appearance
-in a real browser is still checked manually — the harness exercises behaviour,
-not pixels.
+encoding, configurable timeouts, the durable log and checkpoint removal,
+lineage, the orphan sweep, the delete chain against disposable `DSH_HOME`
+fixtures, the routes and four agent tools, and the compiled browser half under a
+fake module table with a minimal React/DOM harness. Details are in
+[CONTRIBUTING.md](CONTRIBUTING.md). GitHub Actions runs the same checks on
+Linux, macOS and Windows, plus Node 20 on Linux to verify the declared minimum.
+Rendered appearance in a real browser is still checked manually — the harness
+exercises behaviour, not pixels.
 
 ## Contributing
 

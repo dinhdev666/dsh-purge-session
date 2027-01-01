@@ -34,7 +34,9 @@ def parse_path(d):
         if not NUMBER.match(token):
             cmd = token
             idx += 1
-            if cmd in ("Zz", "z"):
+            if cmd not in ("M", "m", "L", "l", "H", "h", "V", "v", "C", "c", "Z", "z"):
+                raise ValueError(f"unsupported SVG path command: {cmd}")
+            if cmd in ("Z", "z"):
                 if cur:
                     subs.append(cur)
                     cur = []
@@ -93,16 +95,8 @@ def parse_path(d):
                     + u ** 3 * points[5],
                 ))
             pos = (points[4], points[5])
-        elif letter == "A":
-            for _ in range(5):
-                num()
-            x, y = num(), num()
-            if relative:
-                x, y = pos[0] + x, pos[1] + y
-            cur.append((x, y))
-            pos = (x, y)
         else:
-            idx += 1
+            raise ValueError(f"unsupported SVG path command: {cmd}")
     if cur:
         subs.append(cur)
     return subs
@@ -135,7 +129,8 @@ def gradient_colour(gradient, x, y):
 
 
 def render(source_path, output_path, scale=6, supersample=8):
-    src = open(source_path, encoding="utf-8").read()
+    with open(source_path, encoding="utf-8") as handle:
+        src = handle.read()
     size = 36
     canvas = Image.new("RGBA", (size * supersample, size * supersample), (0, 0, 0, 0))
     pen = ImageDraw.Draw(canvas)
@@ -209,4 +204,7 @@ def render(source_path, output_path, scale=6, supersample=8):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) != 3:
+        print("usage: python tools/render-svg.py <icon.svg> <out.png>", file=sys.stderr)
+        sys.exit(2)
     print(render(sys.argv[1], sys.argv[2]))

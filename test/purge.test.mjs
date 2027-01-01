@@ -256,7 +256,11 @@ test('purgeSession surfaces a projection-checkpoint failure and keeps the log an
     deleteImpl: () => { throw new Error('projection domain closed') },
   })
   const ws = fakeWorkspace('ws', [id])
-  const { registry } = fakeWorkspaceRegistry({ workspaces: [ws.workspace] })
+  const { registry, archivedSet, pinnedSet } = fakeWorkspaceRegistry({
+    workspaces: [ws.workspace],
+    archived: [id],
+    pinned: [id],
+  })
   const { ctx, warnings } = createContext({
     sessions,
     sessionPersistence: persistence,
@@ -267,6 +271,9 @@ test('purgeSession surfaces a projection-checkpoint failure and keeps the log an
   await assert.rejects(() => purgeSession(ctx, id), /projection checkpoint.*projection domain closed/i)
   assert.equal(await exists(dir), true)
   assert.deepEqual(ws.workspace.sessionIds, [id])
+  assert.equal(archivedSet.has(id), true, 'a failed purge must not archive the session')
+  assert.equal(archivedSet.has('ckpt-fail'), false, 'the other id spelling must not stay archived')
+  assert.equal(pinnedSet.has(id), true, 'a failed purge must restore the pinned state')
   assert.ok(warnings.some((line) => /projection checkpoint/.test(line)))
 })
 
@@ -384,6 +391,7 @@ test('stopSessionWork stops the root through every resolved id spelling', async 
   assert.ok(calls.some((call) => call[0] === 'archive' && call[1] === canonical && call[2]?.stopActivity === true))
   assert.ok(parallels.some((entry) => entry.event === 'workspace/session-stop' && entry.payload.sessionId === canonical))
   assert.ok(parallels.some((entry) => entry.event === 'workspace/session-stop' && entry.payload.sessionId === 'u1'))
+  assert.equal(calls.filter((call) => call[0] === 'archive').length, 2, 'root is stopped once, not again inside purgeOne')
 })
 
 test('purgeSession stops a running root before collecting its family, so a child spawned during the walk is not missed', async (t) => {
@@ -450,4 +458,144 @@ test('purgeSession re-sweeps a log and checkpoint re-created by a slow dispose-t
   assert.equal(report.detached, true)
   assert.equal(await exists(dir), false, 'late log directory must be swept')
   assert.equal(await exists(checkpoint), false, 'late checkpoint must be dropped')
+})
+
+test('purgeSession announces the root removal when only its descendants were removed', async (t) => {
+  const home = await makeHome(t)
+  const root = 'session-missing-root'
+  const child = 'orphan-child'
+  const childDir = await makeLogDir(home, CWD, child)
+  const { sessions } = fakeSessions()
+  const { persistence } = fakePersistence([{ id: child, cwd: CWD, origin: 'subagent', parentSession: root }])
+  const { cache } = fakeProjectionCache({ rows: [child] })
+  const { ctx, emitted } = createContext({ sessions, sessionPersistence: persistence, sessionProjectionCache: cache })
+
+  const report = await purgeSession(ctx, root)
+  assert.equal(report.alreadyAbsent, true)
+  assert.equal(await exists(childDir), false)
+  const removedIds = emitted.filter((entry) => entry.event === 'api-session/removed').map((entry) => entry.args[0])
+  assert.ok(removedIds.includes(child))
+  assert.ok(removedIds.includes(root), 'the stale root row must be dropped too')
+})
+
+test('stopSessionWork cancels and awaits every agent id spelling', async (t) => {
+  const home = await makeHome(t)
+  const id = 'session-dual'
+  const dir = await makeLogDir(home, CWD, id)
+  const cancelled = []
+  const waited = []
+  const makeAgent = (agentId) => ({
+    id: agentId,
+    status: 'running',
+    cancel(request) { cancelled.push([agentId, request?.kind]) },
+    async whenIdle() { waited.push(agentId) },
+  })
+  const { sessions } = fakeSessions()
+  const { agents } = fakeAgents({ entries: [
+    { id, agent: makeAgent(id) },
+    { id: 'dual', agent: makeAgent('dual') },
+  ] })
+  const { persistence } = fakePersistence([{ id, cwd: CWD }])
+  const { cache } = fakeProjectionCache({ rows: [id] })
+  const { ctx } = createContext({ sessions, agents, sessionPersistence: persistence, sessionProjectionCache: cache })
+
+  await purgeSession(ctx, id)
+  assert.deepEqual(cancelled.map((entry) => entry[0]).sort(), ['dual', id])
+  assert.deepEqual(waited.sort(), ['dual', id])
+  assert.equal(await exists(dir), false)
+})
+
+test('purgeSession surfaces archive-set cleanup failures instead of reporting success', async (t) => {
+  const home = await makeHome(t)
+  const id = 'session-unarchive-fail'
+  await makeLogDir(home, CWD, id)
+  const { sessions } = fakeSessions()
+  const { persistence } = fakePersistence([{ id, cwd: CWD }])
+  const { cache } = fakeProjectionCache({ rows: [id] })
+  const { registry } = fakeWorkspaceRegistry({
+    archived: [id],
+    onUnarchive: () => { throw new Error('archive store locked') },
+  })
+  const { ctx, warnings } = createContext({ sessions, sessionPersistence: persistence, sessionProjectionCache: cache, workspaceRegistry: registry })
+
+  await assert.rejects(() => purgeSession(ctx, id), /could not clear.*unarchive.*archive store locked/i)
+  assert.ok(warnings.some((line) => /could not unarchive/.test(line)))
+})
+
+test('purgeSession surfaces pin-set cleanup failures instead of reporting success', async (t) => {
+  const home = await makeHome(t)
+  const id = 'session-unpin-fail'
+  await makeLogDir(home, CWD, id)
+  const { sessions } = fakeSessions()
+  const { persistence } = fakePersistence([{ id, cwd: CWD }])
+  const { cache } = fakeProjectionCache({ rows: [id] })
+  const { registry } = fakeWorkspaceRegistry({
+    pinned: [id],
+    onUnpin: () => { throw new Error('pin store locked') },
+  })
+  const { ctx, warnings } = createContext({ sessions, sessionPersistence: persistence, sessionProjectionCache: cache, workspaceRegistry: registry })
+
+  await assert.rejects(() => purgeSession(ctx, id), /could not clear.*unpin.*pin store locked/i)
+  assert.ok(warnings.some((line) => /could not unpin/.test(line)))
+})
+
+test('readHeader is bounded when persistence hangs and closes a late handle', async (t) => {
+  const home = await makeHome(t)
+  const previous = process.env.DSH_PURGE_HEADER_TIMEOUT_MS
+  process.env.DSH_PURGE_HEADER_TIMEOUT_MS = '20'
+  t.after(() => {
+    if (previous === undefined) delete process.env.DSH_PURGE_HEADER_TIMEOUT_MS
+    else process.env.DSH_PURGE_HEADER_TIMEOUT_MS = previous
+  })
+  const id = 'session-hang-open'
+  const dir = await makeLogDir(home, CWD, id)
+  let closed = 0
+  const persistence = {
+    list: async () => [],
+    open: () => new Promise((resolve) => {
+      setTimeout(() => resolve({ header: { id, cwd: CWD }, async close() { closed += 1 } }), 60)
+    }),
+  }
+  const { sessions } = fakeSessions()
+  const { cache } = fakeProjectionCache({ rows: [id] })
+  const { ctx } = createContext({ sessions, sessionPersistence: persistence, sessionProjectionCache: cache })
+
+  const started = Date.now()
+  const report = await purgeSession(ctx, id)
+  assert.ok(Date.now() - started < 500, 'purge must not wait for the hanging header open')
+  assert.equal(report.sessionId, id)
+  assert.equal(await exists(dir), false)
+  await sleep(90)
+  assert.ok(closed >= 1, 'a late-opened handle must still be closed')
+})
+
+test('purgeSession re-walks the family when a descendant spawns a child while being stopped', async (t) => {
+  const home = await makeHome(t)
+  const root = 'session-root'
+  const child = 'child-live'
+  const grand = 'grand-late'
+  const rootDir = await makeLogDir(home, CWD, root)
+  const childDir = await makeLogDir(home, CWD, child)
+  const grandDir = await makeLogDir(home, CWD, grand)
+  const headers = [
+    { id: root, cwd: CWD },
+    { id: child, cwd: CWD, origin: 'subagent', parentSession: root },
+  ]
+  const { sessions } = fakeSessions()
+  const { persistence } = fakePersistence(headers)
+  const { cache } = fakeProjectionCache({ rows: [root, child, grand] })
+  const { registry } = fakeWorkspaceRegistry({
+    onArchive: (id) => {
+      if (id === child && !headers.some((header) => header.id === grand)) {
+        headers.push({ id: grand, cwd: CWD, origin: 'subagent', parentSession: child })
+      }
+    },
+  })
+  const { ctx } = createContext({ sessions, sessionPersistence: persistence, sessionProjectionCache: cache, workspaceRegistry: registry })
+
+  const report = await purgeSession(ctx, root)
+  assert.ok(report.descendants.some((entry) => entry.id === grand && entry.depth === 2 && entry.ok))
+  assert.equal(await exists(grandDir), false)
+  assert.equal(await exists(childDir), false)
+  assert.equal(await exists(rootDir), false)
 })

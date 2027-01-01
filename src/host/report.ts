@@ -43,6 +43,22 @@ export interface PreviewReport {
   sessionId: string
   descendants: DescendantPreview[]
   total: number
+  /** Whether any trace of the requested session still exists. */
+  exists: boolean
+  /** Existing log directories of the requested session. */
+  directories: string[]
+  /** Whether a projection checkpoint file exists for the session. */
+  checkpoint: boolean
+  /** Whether the session still has a live store entry. */
+  live: boolean
+  /** Whether the session still has a live agent entry. */
+  agent: boolean
+  /** Ids of workspaces that still account for the session. */
+  workspaces: string[]
+  /** Whether the session id is still in the archive set. */
+  archived: boolean
+  /** Whether the session id is still in the pinned set. */
+  pinned: boolean
 }
 
 /** What one orphan sweep found and removed. */
